@@ -1,0 +1,6 @@
+data/cvs/**
+!data/cvs/.gitkeep
+.env
+*.exe
+bin/
+.DS_Store

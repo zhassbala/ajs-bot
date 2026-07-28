@@ -1,0 +1,441 @@
+package digest
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strings"
+
+	"github.com/ledongthuc/pdf"
+)
+
+// CVProfile is the layered Search Profile the SLM populates (one-time CV digest).
+type CVProfile struct {
+	Candidate Candidate   `json:"candidate"`
+	Search    SearchPrefs `json:"search"`
+	Contact   ContactInfo `json:"contact"`
+}
+
+// Candidate holds factual information extracted from the CV.
+type Candidate struct {
+	PrimaryRole     ConfidentString `json:"primary_role"`
+	Seniority       ConfidentString `json:"seniority"`
+	YearsExperience ConfidentInt    `json:"years_experience"`
+	Skills          SkillCategories `json:"skills"`
+	Domains         []SkillItem     `json:"domains"`
+}
+
+// SkillCategories buckets skills for easier filtering.
+type SkillCategories struct {
+	Languages  []SkillItem `json:"languages"`
+	Frameworks []SkillItem `json:"frameworks"`
+	Databases  []SkillItem `json:"databases"`
+	Cloud      []SkillItem `json:"cloud"`
+	Testing    []SkillItem `json:"testing"`
+	DevOps     []SkillItem `json:"devops"`
+	Tools      []SkillItem `json:"tools"`
+}
+
+// SearchPrefs is the opinionated search/ranking layer derived from the CV.
+type SearchPrefs struct {
+	Queries           []string `json:"queries"`
+	MustHave          []string `json:"must_have"`
+	NiceToHave        []string `json:"nice_to_have"`
+	ExcludeKeywords   []string `json:"exclude_keywords"`
+	MinimumMatchScore int      `json:"minimum_match_score"`
+}
+
+// ConfidentString is a string value with an extraction confidence in [0, 1].
+type ConfidentString struct {
+	Value      string  `json:"value"`
+	Confidence float64 `json:"confidence"`
+}
+
+// ConfidentInt is an int value with an extraction confidence in [0, 1].
+type ConfidentInt struct {
+	Value      int     `json:"value"`
+	Confidence float64 `json:"confidence"`
+}
+
+// SkillItem is a normalized skill/domain name with confidence.
+type SkillItem struct {
+	Name       string  `json:"name"`
+	Confidence float64 `json:"confidence"`
+}
+
+// ContactInfo holds contact details extracted from a CV (empty strings if absent).
+type ContactInfo struct {
+	Email    string `json:"email"`
+	Phone    string `json:"phone"`
+	LinkedIn string `json:"linkedin"`
+	GitHub   string `json:"github"`
+}
+
+// HasAny reports whether any contact field was extracted.
+func (c ContactInfo) HasAny() bool {
+	return strings.TrimSpace(c.Email) != "" ||
+		strings.TrimSpace(c.Phone) != "" ||
+		strings.TrimSpace(c.LinkedIn) != "" ||
+		strings.TrimSpace(c.GitHub) != ""
+}
+
+// SkillNames returns lowercase names from a skill list (for display).
+func SkillNames(items []SkillItem) []string {
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		if n := strings.TrimSpace(it.Name); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// SkillsFromCSV parses comma-separated names into SkillItems with confidence 1.0.
+func SkillsFromCSV(text string) []SkillItem {
+	parts := splitCSV(text)
+	out := make([]SkillItem, 0, len(parts))
+	for _, p := range parts {
+		out = append(out, SkillItem{Name: strings.ToLower(p), Confidence: 1.0})
+	}
+	return out
+}
+
+func splitCSV(text string) []string {
+	var out []string
+	for _, p := range strings.Split(text, ",") {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+type ollamaRequest struct {
+	Model    string          `json:"model"`
+	Messages []ollamaMessage `json:"messages"`
+	Format   any             `json:"format"`
+	Stream   bool            `json:"stream"`
+	Options  map[string]any  `json:"options"`
+}
+
+type ollamaMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type ollamaResponse struct {
+	Message ollamaMessage `json:"message"`
+}
+
+func confidentStringSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"value":      map[string]any{"type": "string"},
+			"confidence": map[string]any{"type": "number"},
+		},
+		"required": []string{"value", "confidence"},
+	}
+}
+
+func confidentIntSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"value":      map[string]any{"type": "integer"},
+			"confidence": map[string]any{"type": "number"},
+		},
+		"required": []string{"value", "confidence"},
+	}
+}
+
+func skillItemSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"name":       map[string]any{"type": "string"},
+			"confidence": map[string]any{"type": "number"},
+		},
+		"required": []string{"name", "confidence"},
+	}
+}
+
+func skillArraySchema() map[string]any {
+	return map[string]any{
+		"type":  "array",
+		"items": skillItemSchema(),
+	}
+}
+
+func stringArraySchema() map[string]any {
+	return map[string]any{
+		"type":  "array",
+		"items": map[string]any{"type": "string"},
+	}
+}
+
+var cvProfileSchema = map[string]any{
+	"type": "object",
+	"properties": map[string]any{
+		"candidate": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"primary_role":     confidentStringSchema(),
+				"seniority":        confidentStringSchema(),
+				"years_experience": confidentIntSchema(),
+				"skills": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"languages":  skillArraySchema(),
+						"frameworks": skillArraySchema(),
+						"databases":  skillArraySchema(),
+						"cloud":      skillArraySchema(),
+						"testing":    skillArraySchema(),
+						"devops":     skillArraySchema(),
+						"tools":      skillArraySchema(),
+					},
+					"required": []string{"languages", "frameworks", "databases", "cloud", "testing", "devops", "tools"},
+				},
+				"domains": skillArraySchema(),
+			},
+			"required": []string{"primary_role", "seniority", "years_experience", "skills", "domains"},
+		},
+		"search": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"queries":             stringArraySchema(),
+				"must_have":           stringArraySchema(),
+				"nice_to_have":        stringArraySchema(),
+				"exclude_keywords":    stringArraySchema(),
+				"minimum_match_score": map[string]any{"type": "integer"},
+			},
+			"required": []string{"queries", "must_have", "nice_to_have", "exclude_keywords", "minimum_match_score"},
+		},
+		"contact": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"email":    map[string]any{"type": "string"},
+				"phone":    map[string]any{"type": "string"},
+				"linkedin": map[string]any{"type": "string"},
+				"github":   map[string]any{"type": "string"},
+			},
+			"required": []string{"email", "phone", "linkedin", "github"},
+		},
+	},
+	"required": []string{"candidate", "search", "contact"},
+}
+
+const systemPrompt = `You are an expert technical recruiter parsing a CV into a Search Profile JSON schema.
+Extract factual candidate data and derive opinionated search preferences. Normalize skills to lowercase (e.g., "ReactJS" -> "react", "Node.js" -> "node").
+Do not include any conversational text or markdown formatting. Output raw JSON only.
+Only extract facts present on the CV. Do NOT invent preferred salary, remote preference, relocation willingness, or visa sponsorship.
+For contact, extract email, phone, LinkedIn URL, and GitHub URL if present; use empty strings for missing fields.
+Confidence is a float from 0 to 1 reflecting how certain you are.
+
+Schema format required:
+{
+  "candidate": {
+    "primary_role": { "value": "string", "confidence": 0.0 },
+    "seniority": { "value": "string (Junior|Middle|Senior|Lead)", "confidence": 0.0 },
+    "years_experience": { "value": 0, "confidence": 0.0 },
+    "skills": {
+      "languages": [{ "name": "string", "confidence": 0.0 }],
+      "frameworks": [{ "name": "string", "confidence": 0.0 }],
+      "databases": [{ "name": "string", "confidence": 0.0 }],
+      "cloud": [{ "name": "string", "confidence": 0.0 }],
+      "testing": [{ "name": "string", "confidence": 0.0 }],
+      "devops": [{ "name": "string", "confidence": 0.0 }],
+      "tools": [{ "name": "string", "confidence": 0.0 }]
+    },
+    "domains": [{ "name": "string (e.g. fintech, media)", "confidence": 0.0 }]
+  },
+  "search": {
+    "queries": ["string"], // 5-8 diverse job-board search queries (vary titles and stack keywords)
+    "must_have": ["string"], // critical skills for ranking (lowercase)
+    "nice_to_have": ["string"], // secondary skills (lowercase)
+    "exclude_keywords": ["string"], // negative keywords: opposite roles/tech, irrelevant stacks (e.g. php, wordpress, qa)
+    "minimum_match_score": 75
+  },
+  "contact": {
+    "email": "string",
+    "phone": "string",
+    "linkedin": "string",
+    "github": "string"
+  }
+}`
+
+// ExtractText routes to the correct reader based on file extension.
+func ExtractText(path string) (string, error) {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".pdf":
+		return readPDF(path)
+	case ".txt":
+		return "", fmt.Errorf("txt not used in app path; use pdf")
+	default:
+		return "", fmt.Errorf("unsupported file format: %s", ext)
+	}
+}
+
+func readPDF(path string) (string, error) {
+	f, r, err := pdf.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+
+	var buf bytes.Buffer
+	b, err := r.GetPlainText()
+	if err != nil {
+		return "", err
+	}
+	if _, err := buf.ReadFrom(b); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
+}
+
+// GenerateProfile calls Ollama and returns validated CVProfile JSON bytes.
+func GenerateProfile(cvText, model, apiURL string) (CVProfile, []byte, error) {
+	raw, err := callOllama(cvText, model, apiURL)
+	if err != nil {
+		return CVProfile{}, nil, err
+	}
+
+	var profile CVProfile
+	if err := json.Unmarshal([]byte(raw), &profile); err != nil {
+		return CVProfile{}, nil, fmt.Errorf("invalid JSON schema: %w\nraw: %s", err, raw)
+	}
+	NormalizeContactURLs(&profile.Contact)
+
+	pretty, err := json.Marshal(profile)
+	if err != nil {
+		return CVProfile{}, nil, err
+	}
+	return profile, pretty, nil
+}
+
+func callOllama(cvText, model, apiURL string) (string, error) {
+	reqBody := ollamaRequest{
+		Model: model,
+		Messages: []ollamaMessage{
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: "Parse this CV:\n\n" + cvText},
+		},
+		Format: cvProfileSchema,
+		Stream: false,
+		Options: map[string]any{
+			"temperature": 0,
+		},
+	}
+
+	jsonData, err := json.Marshal(reqBody)
+	if err != nil {
+		return "", err
+	}
+
+	resp, err := http.Post(apiURL, "application/json", bytes.NewBuffer(jsonData))
+	if err != nil {
+		return "", fmt.Errorf("ollama API request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("ollama API status %d", resp.StatusCode)
+	}
+
+	var ollamaResp ollamaResponse
+	if err := json.NewDecoder(resp.Body).Decode(&ollamaResp); err != nil {
+		return "", fmt.Errorf("failed to decode ollama response: %w", err)
+	}
+
+	content := strings.TrimSpace(ollamaResp.Message.Content)
+	if strings.HasPrefix(content, "```json") {
+		content = strings.TrimPrefix(content, "```json")
+		content = strings.TrimSuffix(content, "```")
+	} else if strings.HasPrefix(content, "```") {
+		content = strings.TrimPrefix(content, "```")
+		content = strings.TrimSuffix(content, "```")
+	}
+	return strings.TrimSpace(content), nil
+}
+
+// FormatProfile returns a human-readable summary for Telegram (confidence omitted).
+func FormatProfile(p CVProfile) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Role: %s\n", p.Candidate.PrimaryRole.Value)
+	fmt.Fprintf(&b, "Seniority: %s\n", p.Candidate.Seniority.Value)
+	if p.Candidate.YearsExperience.Value > 0 {
+		fmt.Fprintf(&b, "Experience: %d years\n", p.Candidate.YearsExperience.Value)
+	}
+
+	sk := p.Candidate.Skills
+	writeSkillLine(&b, "Languages", sk.Languages)
+	writeSkillLine(&b, "Frameworks", sk.Frameworks)
+	writeSkillLine(&b, "Databases", sk.Databases)
+	writeSkillLine(&b, "Cloud", sk.Cloud)
+	writeSkillLine(&b, "Testing", sk.Testing)
+	writeSkillLine(&b, "DevOps", sk.DevOps)
+	writeSkillLine(&b, "Tools", sk.Tools)
+	writeSkillLine(&b, "Domains", p.Candidate.Domains)
+
+	fmt.Fprintf(&b, "Search queries:\n")
+	for _, q := range p.Search.Queries {
+		fmt.Fprintf(&b, "  • %s\n", q)
+	}
+	if len(p.Search.MustHave) > 0 {
+		fmt.Fprintf(&b, "Must have: %s\n", strings.Join(p.Search.MustHave, ", "))
+	}
+	if len(p.Search.NiceToHave) > 0 {
+		fmt.Fprintf(&b, "Nice to have: %s\n", strings.Join(p.Search.NiceToHave, ", "))
+	}
+	if len(p.Search.ExcludeKeywords) > 0 {
+		fmt.Fprintf(&b, "Exclude: %s\n", strings.Join(p.Search.ExcludeKeywords, ", "))
+	}
+
+	if p.Contact.HasAny() {
+		fmt.Fprintf(&b, "Contact:\n")
+		if e := strings.TrimSpace(p.Contact.Email); e != "" {
+			fmt.Fprintf(&b, "  Email: %s\n", e)
+		}
+		if ph := strings.TrimSpace(p.Contact.Phone); ph != "" {
+			fmt.Fprintf(&b, "  Phone: %s\n", ph)
+		}
+		if li := strings.TrimSpace(p.Contact.LinkedIn); li != "" {
+			fmt.Fprintf(&b, "  LinkedIn: %s\n", li)
+		}
+		if gh := strings.TrimSpace(p.Contact.GitHub); gh != "" {
+			fmt.Fprintf(&b, "  GitHub: %s\n", gh)
+		}
+	}
+	return b.String()
+}
+
+func writeSkillLine(b *strings.Builder, label string, items []SkillItem) {
+	names := SkillNames(items)
+	if len(names) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "%s: %s\n", label, strings.Join(names, ", "))
+}
+
+// FormatContactInfo returns a short contact block for Telegram prompts.
+func FormatContactInfo(c ContactInfo) string {
+	var b strings.Builder
+	if e := strings.TrimSpace(c.Email); e != "" {
+		fmt.Fprintf(&b, "Email: %s\n", e)
+	}
+	if ph := strings.TrimSpace(c.Phone); ph != "" {
+		fmt.Fprintf(&b, "Phone: %s\n", ph)
+	}
+	if li := strings.TrimSpace(c.LinkedIn); li != "" {
+		fmt.Fprintf(&b, "LinkedIn: %s\n", li)
+	}
+	if gh := strings.TrimSpace(c.GitHub); gh != "" {
+		fmt.Fprintf(&b, "GitHub: %s\n", gh)
+	}
+	return b.String()
+}

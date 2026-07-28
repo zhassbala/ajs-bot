@@ -1,0 +1,101 @@
+package models
+
+import (
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+type OnboardingStep string
+
+const (
+	OnboardingNone           OnboardingStep = "none"
+	OnboardingAwaitFirstName OnboardingStep = "await_first_name"
+	OnboardingAwaitLastName  OnboardingStep = "await_last_name"
+	OnboardingAwaitCV        OnboardingStep = "await_cv"
+	OnboardingDone           OnboardingStep = "done"
+)
+
+type CVStatus string
+
+const (
+	CVStatusPending    CVStatus = "pending"
+	CVStatusProcessing CVStatus = "processing"
+	CVStatusReady      CVStatus = "ready"
+	CVStatusFailed     CVStatus = "failed"
+)
+
+// ProfileEditField tracks which profile field the user is editing via FSM.
+type ProfileEditField string
+
+const (
+	EditNone     ProfileEditField = ""
+	EditPhone    ProfileEditField = "phone"
+	EditEmail    ProfileEditField = "email"
+	EditLinkedIn ProfileEditField = "linkedin"
+	EditGitHub   ProfileEditField = "github"
+	EditAwaitCV  ProfileEditField = "await_cv_upload"
+)
+
+// ContextEditField tracks which CV context field is being edited.
+type ContextEditField string
+
+const (
+	ContextEditNone            ContextEditField = ""
+	ContextEditTitle           ContextEditField = "title"
+	ContextEditPrimaryRole     ContextEditField = "primary_role"
+	ContextEditSeniority       ContextEditField = "seniority"
+	ContextEditQueries         ContextEditField = "queries"
+	ContextEditMustHave        ContextEditField = "must_have"
+	ContextEditNiceToHave      ContextEditField = "nice_to_have"
+	ContextEditExcludeKeywords ContextEditField = "exclude_keywords"
+	ContextEditSkillLanguages  ContextEditField = "skill_languages"
+	ContextEditSkillFrameworks ContextEditField = "skill_frameworks"
+	ContextEditSkillDatabases  ContextEditField = "skill_databases"
+	ContextEditSkillCloud      ContextEditField = "skill_cloud"
+	ContextEditSkillTesting    ContextEditField = "skill_testing"
+	ContextEditSkillDevOps     ContextEditField = "skill_devops"
+	ContextEditSkillTools      ContextEditField = "skill_tools"
+	ContextEditDomains         ContextEditField = "domains"
+)
+
+type User struct {
+	ID             uuid.UUID        `json:"id"`
+	TelegramID     int64            `json:"telegram_id"`
+	FirstName      string           `json:"first_name"`
+	LastName       string           `json:"last_name"`
+	Email          *string          `json:"email,omitempty"`
+	Phone          *string          `json:"phone,omitempty"`
+	LinkedInURL    *string          `json:"linkedin_url,omitempty"`
+	GitHubURL      *string          `json:"github_url,omitempty"`
+	OnboardingStep OnboardingStep   `json:"onboarding_step"`
+	EditField      ProfileEditField `json:"edit_field"`
+	EditCVID       *uuid.UUID       `json:"edit_cv_id,omitempty"`
+	ContextEdit    ContextEditField `json:"context_edit"`
+	CreatedAt      time.Time        `json:"created_at"`
+	UpdatedAt      time.Time        `json:"updated_at"`
+}
+
+type CV struct {
+	ID             uuid.UUID       `json:"id"`
+	UserID         uuid.UUID       `json:"user_id"`
+	Title          string          `json:"title"`
+	StoragePath    string          `json:"storage_path"`
+	TelegramFileID *string         `json:"telegram_file_id,omitempty"`
+	Status         CVStatus        `json:"status"`
+	Context        json.RawMessage `json:"context,omitempty"`
+	PlainText      *string         `json:"plain_text,omitempty"`
+	ErrorMessage   *string         `json:"error_message,omitempty"`
+	CreatedAt      time.Time       `json:"created_at"`
+	UpdatedAt      time.Time       `json:"updated_at"`
+}
+
+func (u *User) DisplayName() string {
+	name := strings.TrimSpace(u.FirstName + " " + u.LastName)
+	if name == "" {
+		return "User"
+	}
+	return name
+}
