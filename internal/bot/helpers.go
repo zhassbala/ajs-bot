@@ -2,11 +2,20 @@ package bot
 
 import (
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"strings"
 
+	"cv-extractor/internal/models"
+
 	tele "gopkg.in/telebot.v3"
+)
+
+const (
+	btnProfile = "👤 Profile"
+	btnMyCVs   = "📄 My CVs"
+	btnAddCV   = "➕ Add CV"
 )
 
 func (a *App) downloadFile(doc *tele.Document) (io.ReadCloser, error) {
@@ -63,3 +72,81 @@ func truncate(s string, n int) string {
 	}
 	return s[:n-1] + "…"
 }
+
+func esc(s string) string {
+	return html.EscapeString(s)
+}
+
+func homeKeyboard() *tele.ReplyMarkup {
+	m := &tele.ReplyMarkup{ResizeKeyboard: true}
+	m.Reply(
+		m.Row(m.Text(btnProfile), m.Text(btnMyCVs)),
+		m.Row(m.Text(btnAddCV)),
+	)
+	return m
+}
+
+func forceReply(placeholder string) *tele.ReplyMarkup {
+	return &tele.ReplyMarkup{
+		ForceReply:  true,
+		Placeholder: placeholder,
+	}
+}
+
+func respondToast(c tele.Context, text string) {
+	_ = c.Respond(&tele.CallbackResponse{Text: text, ShowAlert: false})
+}
+
+func statusLabel(s models.CVStatus) string {
+	switch s {
+	case models.CVStatusPending:
+		return "⏳ Queued"
+	case models.CVStatusProcessing:
+		return "🔄 Digesting…"
+	case models.CVStatusReady:
+		return "✅ Ready"
+	case models.CVStatusFailed:
+		return "❌ Failed"
+	default:
+		return string(s)
+	}
+}
+
+func fieldLabel(f models.ContextEditField) string {
+	switch f {
+	case models.ContextEditTitle:
+		return "Title"
+	case models.ContextEditPrimaryRole:
+		return "Primary role"
+	case models.ContextEditSeniority:
+		return "Seniority"
+	case models.ContextEditQueries:
+		return "Search queries"
+	case models.ContextEditMustHave:
+		return "Must-have keywords"
+	case models.ContextEditNiceToHave:
+		return "Nice-to-have keywords"
+	case models.ContextEditExcludeKeywords:
+		return "Exclude keywords"
+	case models.ContextEditSkillLanguages:
+		return "Languages"
+	case models.ContextEditSkillFrameworks:
+		return "Frameworks"
+	case models.ContextEditSkillDatabases:
+		return "Databases"
+	case models.ContextEditSkillCloud:
+		return "Cloud"
+	case models.ContextEditSkillTesting:
+		return "Testing"
+	case models.ContextEditSkillDevOps:
+		return "DevOps"
+	case models.ContextEditSkillTools:
+		return "Tools"
+	case models.ContextEditDomains:
+		return "Domains"
+	default:
+		return string(f)
+	}
+}
+
+const somethingWrong = "Something went wrong, try again."

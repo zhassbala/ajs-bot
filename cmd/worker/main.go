@@ -41,8 +41,9 @@ func main() {
 	}
 
 	tgBot, err := tele.NewBot(tele.Settings{
-		Token:  cfg.TelegramBotToken,
-		Poller: nil,
+		Token:     cfg.TelegramBotToken,
+		Poller:    nil,
+		ParseMode: tele.ModeHTML,
 	})
 	if err != nil {
 		slog.Error("telegram bot for notify", "err", err)

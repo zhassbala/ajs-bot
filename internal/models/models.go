@@ -83,13 +83,14 @@ type CV struct {
 	UserID         uuid.UUID       `json:"user_id"`
 	Title          string          `json:"title"`
 	StoragePath    string          `json:"storage_path"`
-	TelegramFileID *string         `json:"telegram_file_id,omitempty"`
-	Status         CVStatus        `json:"status"`
-	Context        json.RawMessage `json:"context,omitempty"`
-	PlainText      *string         `json:"plain_text,omitempty"`
-	ErrorMessage   *string         `json:"error_message,omitempty"`
-	CreatedAt      time.Time       `json:"created_at"`
-	UpdatedAt      time.Time       `json:"updated_at"`
+	TelegramFileID    *string         `json:"telegram_file_id,omitempty"`
+	TelegramMessageID *int            `json:"telegram_message_id,omitempty"`
+	Status            CVStatus        `json:"status"`
+	Context           json.RawMessage `json:"context,omitempty"`
+	PlainText         *string         `json:"plain_text,omitempty"`
+	ErrorMessage      *string         `json:"error_message,omitempty"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
 }
 
 func (u *User) DisplayName() string {

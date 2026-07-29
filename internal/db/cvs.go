@@ -21,14 +21,14 @@ func NewCVsRepo(pool *pgxpool.Pool) *CVsRepo {
 	return &CVsRepo{pool: pool}
 }
 
-const cvColumns = `id, user_id, title, storage_path, telegram_file_id,
+const cvColumns = `id, user_id, title, storage_path, telegram_file_id, telegram_message_id,
 	status::text, context, plain_text, error_message, created_at, updated_at`
 
 func scanCV(row pgx.Row) (*models.CV, error) {
 	var c models.CV
 	var status string
 	err := row.Scan(
-		&c.ID, &c.UserID, &c.Title, &c.StoragePath, &c.TelegramFileID,
+		&c.ID, &c.UserID, &c.Title, &c.StoragePath, &c.TelegramFileID, &c.TelegramMessageID,
 		&status, &c.Context, &c.PlainText, &c.ErrorMessage, &c.CreatedAt, &c.UpdatedAt,
 	)
 	if err != nil {
@@ -150,6 +150,12 @@ func (r *CVsRepo) UpdateTitle(ctx context.Context, id, userID uuid.UUID, title s
 func (r *CVsRepo) SetTelegramFileID(ctx context.Context, id uuid.UUID, fileID string) error {
 	_, err := r.pool.Exec(ctx, `
 		UPDATE cvs SET telegram_file_id = $2, updated_at = NOW() WHERE id = $1`, id, fileID)
+	return err
+}
+
+func (r *CVsRepo) SetTelegramMessageID(ctx context.Context, id uuid.UUID, msgID int) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE cvs SET telegram_message_id = $2, updated_at = NOW() WHERE id = $1`, id, msgID)
 	return err
 }
 

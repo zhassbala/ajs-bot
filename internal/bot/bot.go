@@ -3,6 +3,8 @@ package bot
 import (
 	"context"
 	"log/slog"
+	"sync"
+	"time"
 
 	"cv-extractor/internal/db"
 	"cv-extractor/internal/jobs"
@@ -12,23 +14,38 @@ import (
 	tele "gopkg.in/telebot.v3"
 )
 
+type seenCallback struct {
+	at time.Time
+}
+
 type App struct {
 	Bot      *tele.Bot
 	Users    *db.UsersRepo
 	CVs      *db.CVsRepo
 	Store    *storage.Store
 	Enqueuer jobs.JobEnqueuer
+
+	cbMu   sync.Mutex
+	cbSeen map[string]seenCallback
 }
 
 func New(token string, users *db.UsersRepo, cvs *db.CVsRepo, store *storage.Store, enqueuer jobs.JobEnqueuer) (*App, error) {
 	b, err := tele.NewBot(tele.Settings{
-		Token:  token,
-		Poller: &tele.LongPoller{Timeout: 10},
+		Token:     token,
+		Poller:    &tele.LongPoller{Timeout: 10},
+		ParseMode: tele.ModeHTML,
 	})
 	if err != nil {
 		return nil, err
 	}
-	app := &App{Bot: b, Users: users, CVs: cvs, Store: store, Enqueuer: enqueuer}
+	app := &App{
+		Bot:      b,
+		Users:    users,
+		CVs:      cvs,
+		Store:    store,
+		Enqueuer: enqueuer,
+		cbSeen:   make(map[string]seenCallback),
+	}
 	app.register()
 	return app, nil
 }
@@ -69,4 +86,26 @@ func (a *App) requireUser(c tele.Context) (*models.User, error) {
 		return nil, c.Send("Send /start to begin.")
 	}
 	return u, nil
+}
+
+const callbackTTL = 2 * time.Minute
+
+// seenCallbackID returns true if this callback was already processed.
+func (a *App) seenCallbackID(id string) bool {
+	if id == "" {
+		return false
+	}
+	now := time.Now()
+	a.cbMu.Lock()
+	defer a.cbMu.Unlock()
+	for k, v := range a.cbSeen {
+		if now.Sub(v.at) > callbackTTL {
+			delete(a.cbSeen, k)
+		}
+	}
+	if _, ok := a.cbSeen[id]; ok {
+		return true
+	}
+	a.cbSeen[id] = seenCallback{at: now}
+	return false
 }

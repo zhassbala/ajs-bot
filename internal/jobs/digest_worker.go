@@ -3,7 +3,9 @@ package jobs
 import (
 	"context"
 	"fmt"
+	"html"
 	"log/slog"
+	"strings"
 	"time"
 
 	"cv-extractor/internal/db"
@@ -71,11 +73,12 @@ func (w *DigestWorker) Work(ctx context.Context, job *river.Job[DigestCVArgs]) e
 		return err
 	}
 
-	w.notify(ctx, cv, true, digest.FormatProfile(profile), "", profile.Contact)
+	role := strings.TrimSpace(profile.Candidate.PrimaryRole.Value)
+	w.notify(ctx, cv, true, role, "", profile.Contact)
 	return nil
 }
 
-func (w *DigestWorker) notify(ctx context.Context, cv *models.CV, ok bool, summary, errMsg string, contact digest.ContactInfo) {
+func (w *DigestWorker) notify(ctx context.Context, cv *models.CV, ok bool, role, errMsg string, contact digest.ContactInfo) {
 	if w.Bot == nil {
 		return
 	}
@@ -84,28 +87,47 @@ func (w *DigestWorker) notify(ctx context.Context, cv *models.CV, ok bool, summa
 		return
 	}
 
+	// Reload in case message_id was set after job started.
+	if fresh, err := w.CVs.GetByID(ctx, cv.ID); err == nil && fresh != nil {
+		cv = fresh
+	}
+
+	title := html.EscapeString(cv.Title)
+	headline := role
+	if strings.TrimSpace(headline) == "" {
+		headline = cv.Title
+	}
+	headline = html.EscapeString(strings.TrimSpace(headline))
+
 	var text string
 	if ok {
-		text = fmt.Sprintf("✅ CV digest ready: %s\n\n%s", cv.Title, summary)
+		text = fmt.Sprintf("✅ Digested: <b>%s</b>", headline)
 	} else {
-		text = fmt.Sprintf("❌ CV digest failed: %s\n%s", cv.Title, errMsg)
+		text = fmt.Sprintf("❌ Digest failed: <b>%s</b>\n%s", title, html.EscapeString(errMsg))
 	}
 
-	_, _ = w.Bot.Send(&tele.User{ID: user.TelegramID}, text)
-
-	if !ok || !contact.HasAny() {
-		return
-	}
-
-	prompt := fmt.Sprintf(
-		"This CV includes contact info:\n\n%s\nUpdate your user profile with these details?",
-		digest.FormatContactInfo(contact),
-	)
 	m := &tele.ReplyMarkup{}
 	sid := cv.ID.String()
-	m.Inline(m.Row(
-		m.Data("Yes, update profile", "contact_yes", sid),
-		m.Data("No", "contact_no", sid),
-	))
-	_, _ = w.Bot.Send(&tele.User{ID: user.TelegramID}, prompt, m)
+	rows := []tele.Row{
+		m.Row(m.Data("View summary", "cv_ctx", sid)),
+		m.Row(m.Data("Edit context", "cv_efields", sid)),
+	}
+	if ok && contact.HasAny() {
+		rows = append(rows, m.Row(m.Data("Update profile from CV?", "contact_yes", sid)))
+	}
+	m.Inline(rows...)
+
+	to := &tele.User{ID: user.TelegramID}
+	if cv.TelegramMessageID != nil && *cv.TelegramMessageID != 0 {
+		editable := &tele.Message{
+			ID:   *cv.TelegramMessageID,
+			Chat: &tele.Chat{ID: user.TelegramID},
+		}
+		if _, err := w.Bot.Edit(editable, text, m, tele.ModeHTML); err != nil {
+			slog.Warn("digest: edit status failed, sending new", "err", err, "cv_id", cv.ID)
+			_, _ = w.Bot.Send(to, text, m, tele.ModeHTML)
+		}
+		return
+	}
+	_, _ = w.Bot.Send(to, text, m, tele.ModeHTML)
 }

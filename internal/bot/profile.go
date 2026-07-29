@@ -14,7 +14,7 @@ func (a *App) handleProfile(c tele.Context) error {
 		return err
 	}
 	if u.OnboardingStep != models.OnboardingDone {
-		return c.Send("Finish onboarding first (/start).")
+		return c.Send("Finish onboarding first — tap /start.")
 	}
 	return c.Send(formatProfile(u), profileKeyboard())
 }
@@ -22,23 +22,23 @@ func (a *App) handleProfile(c tele.Context) error {
 func formatProfile(u *models.User) string {
 	email := "—"
 	if u.Email != nil && *u.Email != "" {
-		email = *u.Email
+		email = esc(*u.Email)
 	}
 	phone := "—"
 	if u.Phone != nil && *u.Phone != "" {
-		phone = *u.Phone
+		phone = esc(*u.Phone)
 	}
 	li := "—"
 	if u.LinkedInURL != nil && *u.LinkedInURL != "" {
-		li = *u.LinkedInURL
+		li = esc(*u.LinkedInURL)
 	}
 	gh := "—"
 	if u.GitHubURL != nil && *u.GitHubURL != "" {
-		gh = *u.GitHubURL
+		gh = esc(*u.GitHubURL)
 	}
 	return fmt.Sprintf(
-		"👤 %s\n\nEmail: %s\nPhone: %s\nLinkedIn: %s\nGitHub: %s",
-		u.DisplayName(), email, phone, li, gh,
+		"<b>👤 %s</b>\n\nEmail: %s\nPhone: %s\nLinkedIn: %s\nGitHub: %s",
+		esc(u.DisplayName()), email, phone, li, gh,
 	)
 }
 

@@ -20,33 +20,9 @@ func (a *App) handleCVs(c tele.Context) error {
 		return err
 	}
 	if u.OnboardingStep != models.OnboardingDone {
-		return c.Send("Finish onboarding first (/start).")
+		return c.Send("Finish onboarding first — tap /start.")
 	}
-
-	ctx := context.Background()
-	list, err := a.CVs.ListByUser(ctx, u.ID)
-	if err != nil {
-		return c.Send("Failed to list CVs.")
-	}
-	if len(list) == 0 {
-		m := &tele.ReplyMarkup{}
-		m.Inline(m.Row(m.Data("Add CV", "cv_add")))
-		return c.Send("No CVs yet.", m)
-	}
-
-	var b strings.Builder
-	b.WriteString("Your CVs:\n\n")
-	m := &tele.ReplyMarkup{}
-	var rows []tele.Row
-	for i, cv := range list {
-		fmt.Fprintf(&b, "%d. %s [%s]\n", i+1, cv.Title, cv.Status)
-		rows = append(rows, m.Row(
-			m.Data("📄 "+truncate(cv.Title, 20), "cv_menu", cv.ID.String()),
-		))
-	}
-	rows = append(rows, m.Row(m.Data("➕ Add CV", "cv_add")))
-	m.Inline(rows...)
-	return c.Send(b.String(), m)
+	return a.sendCVList(c, u, false)
 }
 
 func (a *App) handleAddCV(c tele.Context) error {
@@ -55,16 +31,64 @@ func (a *App) handleAddCV(c tele.Context) error {
 		return err
 	}
 	if u.OnboardingStep != models.OnboardingDone {
-		return c.Send("Finish onboarding first (/start).")
+		return c.Send("Finish onboarding first — tap /start.")
 	}
 	_ = a.Users.SetEditField(context.Background(), u.ID, models.EditAwaitCV)
-	return c.Send("Send your CV as a PDF document (or /cancel).")
+	return c.Send("Send your CV as a PDF (or /cancel).", forceReply("CV.pdf"))
+}
+
+func (a *App) sendCVList(c tele.Context, u *models.User, edit bool) error {
+	ctx := context.Background()
+	list, err := a.CVs.ListByUser(ctx, u.ID)
+	if err != nil {
+		return c.Send(somethingWrong)
+	}
+
+	var text string
+	m := &tele.ReplyMarkup{}
+	if len(list) == 0 {
+		text = "No CVs yet."
+		m.Inline(m.Row(m.Data("Add CV", "cv_add")))
+	} else {
+		var b strings.Builder
+		b.WriteString("<b>Your CVs</b>\n\n")
+		var rows []tele.Row
+		for i, cv := range list {
+			fmt.Fprintf(&b, "%d. %s — %s\n", i+1, esc(cv.Title), statusLabel(cv.Status))
+			rows = append(rows, m.Row(
+				m.Data("📄 "+truncate(cv.Title, 20), "cv_menu", cv.ID.String()),
+			))
+		}
+		rows = append(rows, m.Row(m.Data("➕ Add CV", "cv_add")))
+		m.Inline(rows...)
+		text = b.String()
+	}
+
+	if edit {
+		return c.EditOrSend(text, m)
+	}
+	return c.Send(text, m)
+}
+
+func (a *App) cvGone(c tele.Context, u *models.User) error {
+	return a.sendCVList(c, u, true)
+}
+
+func (a *App) loadOwnedCV(c tele.Context, u *models.User, id uuid.UUID) (*models.CV, error) {
+	cv, err := a.CVs.GetByID(context.Background(), id)
+	if err != nil {
+		return nil, err
+	}
+	if cv == nil || cv.UserID != u.ID {
+		return nil, a.cvGone(c, u)
+	}
+	return cv, nil
 }
 
 func (a *App) sendCVMenu(c tele.Context, u *models.User, id uuid.UUID) error {
-	cv, err := a.CVs.GetByID(context.Background(), id)
-	if err != nil || cv == nil || cv.UserID != u.ID {
-		return c.Send("CV not found.")
+	cv, err := a.loadOwnedCV(c, u, id)
+	if cv == nil {
+		return err
 	}
 	m := &tele.ReplyMarkup{}
 	sid := id.String()
@@ -74,41 +98,48 @@ func (a *App) sendCVMenu(c tele.Context, u *models.User, id uuid.UUID) error {
 		m.Row(m.Data("Edit title", "cv_title", sid)),
 		m.Row(m.Data("Download PDF", "cv_dl", sid)),
 		m.Row(m.Data("Delete", "cv_del", sid)),
+		m.Row(m.Data("« Back", "cv_list")),
 	)
-	return c.Send(fmt.Sprintf("%s\nStatus: %s", cv.Title, cv.Status), m)
+	text := fmt.Sprintf("<b>%s</b>\nStatus: %s", esc(cv.Title), statusLabel(cv.Status))
+	return c.EditOrSend(text, m)
 }
 
 func (a *App) sendCVContext(c tele.Context, u *models.User, id uuid.UUID) error {
-	cv, err := a.CVs.GetByID(context.Background(), id)
-	if err != nil || cv == nil || cv.UserID != u.ID {
-		return c.Send("CV not found.")
+	cv, err := a.loadOwnedCV(c, u, id)
+	if cv == nil {
+		return err
 	}
+	m := &tele.ReplyMarkup{}
+	m.Inline(m.Row(m.Data("« Back", "cv_menu", id.String())))
+
 	switch cv.Status {
 	case models.CVStatusPending, models.CVStatusProcessing:
-		return c.Send("Still digesting…")
+		return c.EditOrSend("Still digesting…", m)
 	case models.CVStatusFailed:
 		msg := "unknown error"
 		if cv.ErrorMessage != nil {
 			msg = *cv.ErrorMessage
 		}
-		return c.Send("Digest failed: " + msg)
+		return c.EditOrSend("Digest failed: "+esc(msg), m)
 	}
 	if len(cv.Context) == 0 {
-		return c.Send("No context yet.")
+		return c.EditOrSend("No context yet.", m)
 	}
 	var profile digest.CVProfile
 	if err := json.Unmarshal(cv.Context, &profile); err != nil {
-		return c.Send(string(cv.Context))
+		return c.EditOrSend(esc(string(cv.Context)), m)
 	}
-	return c.Send(digest.FormatProfile(profile))
+	return c.EditOrSend(digest.FormatProfile(profile), m)
 }
 
 func (a *App) sendCVFile(c tele.Context, u *models.User, id uuid.UUID) error {
 	ctx := context.Background()
 	cv, err := a.CVs.GetByID(ctx, id)
 	if err != nil || cv == nil || cv.UserID != u.ID {
-		return c.Send("CV not found.")
+		return a.sendCVList(c, u, true)
 	}
+
+	_ = c.Notify(tele.UploadingDocument)
 
 	if cv.TelegramFileID != nil && *cv.TelegramFileID != "" {
 		doc := &tele.Document{File: tele.File{FileID: *cv.TelegramFileID}}
@@ -133,15 +164,32 @@ func (a *App) sendCVFile(c tele.Context, u *models.User, id uuid.UUID) error {
 	return nil
 }
 
+func (a *App) sendDeleteConfirm(c tele.Context, u *models.User, id uuid.UUID) error {
+	cv, err := a.loadOwnedCV(c, u, id)
+	if cv == nil {
+		return err
+	}
+	m := &tele.ReplyMarkup{}
+	sid := id.String()
+	m.Inline(
+		m.Row(
+			m.Data("Yes, delete", "cv_del_confirm", sid),
+			m.Data("« Back", "cv_del_cancel", sid),
+		),
+	)
+	return c.EditOrSend(fmt.Sprintf("Delete <b>%s</b>?", esc(cv.Title)), m)
+}
+
 func (a *App) deleteCV(c tele.Context, u *models.User, id uuid.UUID) error {
 	ctx := context.Background()
 	cv, err := a.CVs.Delete(ctx, id, u.ID)
 	if err != nil {
-		return c.Send("Delete failed.")
+		return c.EditOrSend(somethingWrong)
 	}
 	if cv == nil {
-		return c.Send("CV not found.")
+		return a.sendCVList(c, u, true)
 	}
 	_ = a.Store.Delete(cv.StoragePath)
-	return c.Send(fmt.Sprintf("Deleted %s.", cv.Title))
+	respondToast(c, "Deleted")
+	return a.sendCVList(c, u, true)
 }

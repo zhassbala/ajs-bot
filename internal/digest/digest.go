@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -366,52 +367,82 @@ func callOllama(cvText, model, apiURL string) (string, error) {
 // FormatProfile returns a human-readable summary for Telegram (confidence omitted).
 func FormatProfile(p CVProfile) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Role: %s\n", p.Candidate.PrimaryRole.Value)
-	fmt.Fprintf(&b, "Seniority: %s\n", p.Candidate.Seniority.Value)
+
+	role := strings.TrimSpace(p.Candidate.PrimaryRole.Value)
+	seniority := strings.TrimSpace(p.Candidate.Seniority.Value)
+	switch {
+	case role != "" && seniority != "":
+		fmt.Fprintf(&b, "<b>%s</b> · %s", esc(role), esc(seniority))
+	case role != "":
+		fmt.Fprintf(&b, "<b>%s</b>", esc(role))
+	case seniority != "":
+		fmt.Fprintf(&b, "<b>%s</b>", esc(seniority))
+	}
 	if p.Candidate.YearsExperience.Value > 0 {
-		fmt.Fprintf(&b, "Experience: %d years\n", p.Candidate.YearsExperience.Value)
+		if b.Len() > 0 {
+			fmt.Fprintf(&b, " · %d yrs", p.Candidate.YearsExperience.Value)
+		} else {
+			fmt.Fprintf(&b, "%d years experience", p.Candidate.YearsExperience.Value)
+		}
+	}
+	if b.Len() > 0 {
+		b.WriteString("\n")
 	}
 
 	sk := p.Candidate.Skills
-	writeSkillLine(&b, "Languages", sk.Languages)
-	writeSkillLine(&b, "Frameworks", sk.Frameworks)
-	writeSkillLine(&b, "Databases", sk.Databases)
-	writeSkillLine(&b, "Cloud", sk.Cloud)
-	writeSkillLine(&b, "Testing", sk.Testing)
-	writeSkillLine(&b, "DevOps", sk.DevOps)
-	writeSkillLine(&b, "Tools", sk.Tools)
-	writeSkillLine(&b, "Domains", p.Candidate.Domains)
+	var skills strings.Builder
+	writeSkillLine(&skills, "Languages", sk.Languages)
+	writeSkillLine(&skills, "Frameworks", sk.Frameworks)
+	writeSkillLine(&skills, "Databases", sk.Databases)
+	writeSkillLine(&skills, "Cloud", sk.Cloud)
+	writeSkillLine(&skills, "Testing", sk.Testing)
+	writeSkillLine(&skills, "DevOps", sk.DevOps)
+	writeSkillLine(&skills, "Tools", sk.Tools)
+	writeSkillLine(&skills, "Domains", p.Candidate.Domains)
+	if skills.Len() > 0 {
+		b.WriteString("\n<b>Skills</b>\n")
+		b.WriteString(skills.String())
+	}
 
-	fmt.Fprintf(&b, "Search queries:\n")
-	for _, q := range p.Search.Queries {
-		fmt.Fprintf(&b, "  • %s\n", q)
-	}
-	if len(p.Search.MustHave) > 0 {
-		fmt.Fprintf(&b, "Must have: %s\n", strings.Join(p.Search.MustHave, ", "))
-	}
-	if len(p.Search.NiceToHave) > 0 {
-		fmt.Fprintf(&b, "Nice to have: %s\n", strings.Join(p.Search.NiceToHave, ", "))
-	}
-	if len(p.Search.ExcludeKeywords) > 0 {
-		fmt.Fprintf(&b, "Exclude: %s\n", strings.Join(p.Search.ExcludeKeywords, ", "))
+	hasSearch := len(p.Search.Queries) > 0 ||
+		len(p.Search.MustHave) > 0 ||
+		len(p.Search.NiceToHave) > 0 ||
+		len(p.Search.ExcludeKeywords) > 0
+	if hasSearch {
+		b.WriteString("\n<b>Search</b>\n")
+		if len(p.Search.MustHave) > 0 {
+			fmt.Fprintf(&b, "Must have: %s\n", codeList(p.Search.MustHave))
+		}
+		if len(p.Search.NiceToHave) > 0 {
+			fmt.Fprintf(&b, "Nice to have: %s\n", codeList(p.Search.NiceToHave))
+		}
+		if len(p.Search.ExcludeKeywords) > 0 {
+			fmt.Fprintf(&b, "Exclude: %s\n", codeList(p.Search.ExcludeKeywords))
+		}
+		if len(p.Search.Queries) > 0 {
+			b.WriteString("Queries:\n")
+			for _, q := range p.Search.Queries {
+				fmt.Fprintf(&b, "• %s\n", esc(q))
+			}
+		}
 	}
 
 	if p.Contact.HasAny() {
-		fmt.Fprintf(&b, "Contact:\n")
+		b.WriteString("\n<b>Contact</b>\n")
 		if e := strings.TrimSpace(p.Contact.Email); e != "" {
-			fmt.Fprintf(&b, "  Email: %s\n", e)
+			fmt.Fprintf(&b, "📧 %s\n", esc(e))
 		}
 		if ph := strings.TrimSpace(p.Contact.Phone); ph != "" {
-			fmt.Fprintf(&b, "  Phone: %s\n", ph)
+			fmt.Fprintf(&b, "📱 %s\n", esc(ph))
 		}
 		if li := strings.TrimSpace(p.Contact.LinkedIn); li != "" {
-			fmt.Fprintf(&b, "  LinkedIn: %s\n", li)
+			fmt.Fprintf(&b, "💼 %s\n", esc(li))
 		}
 		if gh := strings.TrimSpace(p.Contact.GitHub); gh != "" {
-			fmt.Fprintf(&b, "  GitHub: %s\n", gh)
+			fmt.Fprintf(&b, "🐙 %s\n", esc(gh))
 		}
 	}
-	return b.String()
+	return strings.TrimRight(b.String(), "\n")
 }
 
 func writeSkillLine(b *strings.Builder, label string, items []SkillItem) {
@@ -419,23 +450,39 @@ func writeSkillLine(b *strings.Builder, label string, items []SkillItem) {
 	if len(names) == 0 {
 		return
 	}
-	fmt.Fprintf(b, "%s: %s\n", label, strings.Join(names, ", "))
+	fmt.Fprintf(b, "%s: %s\n", label, codeList(names))
+}
+
+func codeList(items []string) string {
+	parts := make([]string, 0, len(items))
+	for _, s := range items {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		parts = append(parts, "<code>"+esc(s)+"</code>")
+	}
+	return strings.Join(parts, " · ")
 }
 
 // FormatContactInfo returns a short contact block for Telegram prompts.
 func FormatContactInfo(c ContactInfo) string {
 	var b strings.Builder
 	if e := strings.TrimSpace(c.Email); e != "" {
-		fmt.Fprintf(&b, "Email: %s\n", e)
+		fmt.Fprintf(&b, "📧 %s\n", esc(e))
 	}
 	if ph := strings.TrimSpace(c.Phone); ph != "" {
-		fmt.Fprintf(&b, "Phone: %s\n", ph)
+		fmt.Fprintf(&b, "📱 %s\n", esc(ph))
 	}
 	if li := strings.TrimSpace(c.LinkedIn); li != "" {
-		fmt.Fprintf(&b, "LinkedIn: %s\n", li)
+		fmt.Fprintf(&b, "💼 %s\n", esc(li))
 	}
 	if gh := strings.TrimSpace(c.GitHub); gh != "" {
-		fmt.Fprintf(&b, "GitHub: %s\n", gh)
+		fmt.Fprintf(&b, "🐙 %s\n", esc(gh))
 	}
-	return b.String()
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func esc(s string) string {
+	return html.EscapeString(s)
 }

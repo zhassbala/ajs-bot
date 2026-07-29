@@ -18,12 +18,15 @@ func (a *App) handleStart(c tele.Context) error {
 	ctx := context.Background()
 	u, err := a.Users.UpsertByTelegramID(ctx, c.Sender().ID)
 	if err != nil {
-		return c.Send("Failed to start. Try again.")
+		return c.Send(somethingWrong)
 	}
 
 	switch u.OnboardingStep {
 	case models.OnboardingDone:
-		return c.Send(fmt.Sprintf("Welcome back, %s!\n\nCommands:\n/profile — your profile\n/cvs — manage CVs\n/addcv — upload a new CV", u.DisplayName()))
+		return c.Send(
+			fmt.Sprintf("Welcome back, <b>%s</b>!\n\nUse the menu below to manage your profile and CVs.", esc(u.DisplayName())),
+			homeKeyboard(),
+		)
 	case models.OnboardingAwaitLastName:
 		return c.Send("What's your surname / last name?")
 	case models.OnboardingAwaitCV:
@@ -42,6 +45,9 @@ func (a *App) handleCancel(c tele.Context) error {
 		return err
 	}
 	_ = a.Users.ClearEditState(context.Background(), u.ID)
+	if u.OnboardingStep == models.OnboardingDone {
+		return c.Send("Cancelled.", homeKeyboard())
+	}
 	return c.Send("Cancelled.")
 }
 
@@ -57,15 +63,32 @@ func (a *App) handleText(c tele.Context) error {
 		return nil
 	}
 
+	// Reply keyboard aliases — escape any mid-form edit.
+	switch text {
+	case btnProfile, btnMyCVs, btnAddCV:
+		if u.OnboardingStep != models.OnboardingDone {
+			return c.Send("Finish onboarding first — tap /start.")
+		}
+		_ = a.Users.ClearEditState(ctx, u.ID)
+		switch text {
+		case btnProfile:
+			return a.handleProfile(c)
+		case btnMyCVs:
+			return a.handleCVs(c)
+		case btnAddCV:
+			return a.handleAddCV(c)
+		}
+	}
+
 	switch u.OnboardingStep {
 	case models.OnboardingAwaitFirstName, models.OnboardingNone:
 		if err := a.Users.SetFirstName(ctx, u.ID, text); err != nil {
-			return c.Send("Failed to save name.")
+			return c.Send(somethingWrong)
 		}
 		return c.Send("What's your surname / last name?")
 	case models.OnboardingAwaitLastName:
 		if err := a.Users.SetLastName(ctx, u.ID, text); err != nil {
-			return c.Send("Failed to save surname.")
+			return c.Send(somethingWrong)
 		}
 		return c.Send("Great. Please upload your CV as a PDF document.")
 	case models.OnboardingAwaitCV:
@@ -74,29 +97,41 @@ func (a *App) handleText(c tele.Context) error {
 
 	switch u.EditField {
 	case models.EditPhone:
-		if err := a.Users.SetPhone(ctx, u.ID, text); err != nil {
-			return c.Send("Failed to save phone.")
+		phone, bad := digest.ValidatePhone(text)
+		if bad != "" {
+			return c.Send(bad+"\n/cancel to abort.", forceReply("+1 555 0100"))
 		}
-		return c.Send("Phone saved. /profile")
+		if err := a.Users.SetPhone(ctx, u.ID, phone); err != nil {
+			return c.Send(somethingWrong)
+		}
+		return a.sendSavedProfile(c, u.ID)
 	case models.EditEmail:
-		if err := a.Users.SetEmail(ctx, u.ID, text); err != nil {
-			return c.Send("Failed to save email.")
+		email, bad := digest.ValidateEmail(text)
+		if bad != "" {
+			return c.Send(bad+"\n/cancel to abort.", forceReply("email@example.com"))
 		}
-		return c.Send("Email saved. /profile")
+		if err := a.Users.SetEmail(ctx, u.ID, email); err != nil {
+			return c.Send(somethingWrong)
+		}
+		return a.sendSavedProfile(c, u.ID)
 	case models.EditLinkedIn:
-		li := digest.ContactInfo{LinkedIn: text}
-		digest.NormalizeContactURLs(&li)
-		if err := a.Users.SetLinkedIn(ctx, u.ID, li.LinkedIn); err != nil {
-			return c.Send("Failed to save LinkedIn.")
+		li, bad := digest.ValidateLinkedIn(text)
+		if bad != "" {
+			return c.Send(bad+"\n/cancel to abort.", forceReply("linkedin.com/in/…"))
 		}
-		return c.Send("LinkedIn saved. /profile")
+		if err := a.Users.SetLinkedIn(ctx, u.ID, li); err != nil {
+			return c.Send(somethingWrong)
+		}
+		return a.sendSavedProfile(c, u.ID)
 	case models.EditGitHub:
-		gh := digest.ContactInfo{GitHub: text}
-		digest.NormalizeContactURLs(&gh)
-		if err := a.Users.SetGitHub(ctx, u.ID, gh.GitHub); err != nil {
-			return c.Send("Failed to save GitHub.")
+		gh, bad := digest.ValidateGitHub(text)
+		if bad != "" {
+			return c.Send(bad+"\n/cancel to abort.", forceReply("github.com/…"))
 		}
-		return c.Send("GitHub saved. /profile")
+		if err := a.Users.SetGitHub(ctx, u.ID, gh); err != nil {
+			return c.Send(somethingWrong)
+		}
+		return a.sendSavedProfile(c, u.ID)
 	case models.EditAwaitCV:
 		return c.Send("Send a PDF document to add a CV, or /cancel.")
 	}
@@ -105,7 +140,18 @@ func (a *App) handleText(c tele.Context) error {
 		return a.applyContextEdit(c, u, text)
 	}
 
+	if u.OnboardingStep == models.OnboardingDone {
+		return c.Send("Not sure what to do with that — use the menu below.", homeKeyboard())
+	}
 	return nil
+}
+
+func (a *App) sendSavedProfile(c tele.Context, userID uuid.UUID) error {
+	u, err := a.Users.GetByID(context.Background(), userID)
+	if err != nil || u == nil {
+		return c.Send("Saved.")
+	}
+	return c.Send(formatProfile(u), profileKeyboard())
 }
 
 func (a *App) handleDocument(c tele.Context) error {
@@ -125,8 +171,10 @@ func (a *App) handleDocument(c tele.Context) error {
 
 	expectCV := u.OnboardingStep == models.OnboardingAwaitCV || u.EditField == models.EditAwaitCV
 	if !expectCV {
-		return c.Send("Use /addcv to upload a new CV.")
+		return c.Send("Use the menu below to upload a new CV.", homeKeyboard())
 	}
+
+	_ = c.Notify(tele.UploadingDocument)
 
 	cvID := uuid.New()
 	fileID := doc.FileID
@@ -134,14 +182,14 @@ func (a *App) handleDocument(c tele.Context) error {
 	reader, err := a.downloadFile(doc)
 	if err != nil {
 		slog.Error("download pdf", "err", err)
-		return c.Send("Failed to download file from Telegram.")
+		return c.Send(somethingWrong)
 	}
 	defer reader.Close()
 
 	rel, err := a.Store.SavePDF(u.ID, cvID, reader)
 	if err != nil {
 		slog.Error("save pdf", "err", err)
-		return c.Send("Failed to store PDF.")
+		return c.Send(somethingWrong)
 	}
 
 	title := doc.FileName
@@ -152,26 +200,27 @@ func (a *App) handleDocument(c tele.Context) error {
 	tx, err := a.CVs.BeginTx(ctx)
 	if err != nil {
 		_ = a.Store.Delete(rel)
-		return c.Send("DB error.")
+		return c.Send(somethingWrong)
 	}
 	defer tx.Rollback(ctx)
 
 	cv, err := a.CVs.Create(ctx, tx, cvID, u.ID, title, rel, &fileID)
 	if err != nil {
 		_ = a.Store.Delete(rel)
-		return c.Send("Failed to save CV record.")
+		return c.Send(somethingWrong)
 	}
 
 	if err := a.Enqueuer.EnqueueDigestCV(ctx, tx, cv.ID); err != nil {
 		_ = a.Store.Delete(rel)
-		return c.Send("Failed to enqueue digest job.")
+		return c.Send(somethingWrong)
 	}
 
 	if err := tx.Commit(ctx); err != nil {
 		_ = a.Store.Delete(rel)
-		return c.Send("Failed to commit.")
+		return c.Send(somethingWrong)
 	}
 
+	var statusText string
 	if u.OnboardingStep == models.OnboardingAwaitCV {
 		_ = a.Users.CompleteOnboarding(ctx, u.ID)
 		u2, _ := a.Users.GetByID(ctx, u.ID)
@@ -179,12 +228,21 @@ func (a *App) handleDocument(c tele.Context) error {
 		if u2 != nil {
 			name = u2.DisplayName()
 		}
-		return c.Send(fmt.Sprintf(
-			"Onboarding complete, %s!\n\nCV %q saved and digesting in the background.\nYou'll get a message when it's ready.\n\n/profile · /cvs · /addcv",
-			name, title,
-		))
+		statusText = fmt.Sprintf(
+			"Onboarding complete, <b>%s</b>!\n\n⏳ Digesting “%s”…",
+			esc(name), esc(title),
+		)
+	} else {
+		_ = a.Users.ClearEditState(ctx, u.ID)
+		statusText = fmt.Sprintf("⏳ Digesting “%s”…", esc(title))
 	}
 
-	_ = a.Users.ClearEditState(ctx, u.ID)
-	return c.Send(fmt.Sprintf("CV %q uploaded. Digesting… You'll be notified when ready.", title))
+	msg, err := a.Bot.Send(c.Sender(), statusText, homeKeyboard())
+	if err != nil {
+		return err
+	}
+	if msg != nil {
+		_ = a.CVs.SetTelegramMessageID(ctx, cv.ID, msg.ID)
+	}
+	return nil
 }
