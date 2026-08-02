@@ -22,14 +22,14 @@ func NewCVsRepo(pool *pgxpool.Pool) *CVsRepo {
 }
 
 const cvColumns = `id, user_id, title, storage_path, telegram_file_id, telegram_message_id,
-	status::text, context, plain_text, error_message, created_at, updated_at`
+	status::text, is_active, context, plain_text, error_message, created_at, updated_at`
 
 func scanCV(row pgx.Row) (*models.CV, error) {
 	var c models.CV
 	var status string
 	err := row.Scan(
 		&c.ID, &c.UserID, &c.Title, &c.StoragePath, &c.TelegramFileID, &c.TelegramMessageID,
-		&status, &c.Context, &c.PlainText, &c.ErrorMessage, &c.CreatedAt, &c.UpdatedAt,
+		&status, &c.IsActive, &c.Context, &c.PlainText, &c.ErrorMessage, &c.CreatedAt, &c.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -157,6 +157,40 @@ func (r *CVsRepo) SetTelegramMessageID(ctx context.Context, id uuid.UUID, msgID 
 	_, err := r.pool.Exec(ctx, `
 		UPDATE cvs SET telegram_message_id = $2, updated_at = NOW() WHERE id = $1`, id, msgID)
 	return err
+}
+
+func (r *CVsRepo) SetActive(ctx context.Context, id, userID uuid.UUID, active bool) error {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE cvs SET is_active = $3, updated_at = NOW()
+		WHERE id = $1 AND user_id = $2`, id, userID, active)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
+}
+
+func (r *CVsRepo) ListActiveReadyByUser(ctx context.Context, userID uuid.UUID) ([]models.CV, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT `+cvColumns+` FROM cvs
+		WHERE user_id = $1 AND is_active = TRUE AND status = 'ready'
+		ORDER BY created_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []models.CV
+	for rows.Next() {
+		c, err := scanCV(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *c)
+	}
+	return out, rows.Err()
 }
 
 func (r *CVsRepo) BeginTx(ctx context.Context) (pgx.Tx, error) {

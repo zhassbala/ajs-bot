@@ -19,17 +19,19 @@ type seenCallback struct {
 }
 
 type App struct {
-	Bot      *tele.Bot
-	Users    *db.UsersRepo
-	CVs      *db.CVsRepo
-	Store    *storage.Store
-	Enqueuer jobs.JobEnqueuer
+	Bot       *tele.Bot
+	Users     *db.UsersRepo
+	CVs       *db.CVsRepo
+	Vacancies *db.VacanciesRepo
+	Matches   *db.MatchesRepo
+	Store     *storage.Store
+	Enqueuer  jobs.JobEnqueuer
 
 	cbMu   sync.Mutex
 	cbSeen map[string]seenCallback
 }
 
-func New(token string, users *db.UsersRepo, cvs *db.CVsRepo, store *storage.Store, enqueuer jobs.JobEnqueuer) (*App, error) {
+func New(token string, users *db.UsersRepo, cvs *db.CVsRepo, vacancies *db.VacanciesRepo, matches *db.MatchesRepo, store *storage.Store, enqueuer jobs.JobEnqueuer) (*App, error) {
 	b, err := tele.NewBot(tele.Settings{
 		Token:     token,
 		Poller:    &tele.LongPoller{Timeout: 10},
@@ -39,12 +41,14 @@ func New(token string, users *db.UsersRepo, cvs *db.CVsRepo, store *storage.Stor
 		return nil, err
 	}
 	app := &App{
-		Bot:      b,
-		Users:    users,
-		CVs:      cvs,
-		Store:    store,
-		Enqueuer: enqueuer,
-		cbSeen:   make(map[string]seenCallback),
+		Bot:       b,
+		Users:     users,
+		CVs:       cvs,
+		Vacancies: vacancies,
+		Matches:   matches,
+		Store:     store,
+		Enqueuer:  enqueuer,
+		cbSeen:    make(map[string]seenCallback),
 	}
 	app.register()
 	return app, nil
@@ -63,6 +67,8 @@ func (a *App) register() {
 		{Text: "profile", Description: "View and edit profile"},
 		{Text: "cvs", Description: "List and manage CVs"},
 		{Text: "addcv", Description: "Upload a new CV"},
+		{Text: "search", Description: "Search jobs now"},
+		{Text: "jobs", Description: "Browse matched jobs"},
 		{Text: "cancel", Description: "Cancel current edit"},
 	})
 
@@ -70,6 +76,8 @@ func (a *App) register() {
 	a.Bot.Handle("/profile", a.handleProfile)
 	a.Bot.Handle("/cvs", a.handleCVs)
 	a.Bot.Handle("/addcv", a.handleAddCV)
+	a.Bot.Handle("/search", a.handleSearch)
+	a.Bot.Handle("/jobs", a.handleJobs)
 	a.Bot.Handle("/cancel", a.handleCancel)
 	a.Bot.Handle(tele.OnText, a.handleText)
 	a.Bot.Handle(tele.OnDocument, a.handleDocument)

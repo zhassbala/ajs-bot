@@ -51,10 +51,12 @@ func main() {
 
 	users := db.NewUsersRepo(pool)
 	cvs := db.NewCVsRepo(pool)
+	vacancies := db.NewVacanciesRepo(pool)
+	matches := db.NewMatchesRepo(pool)
 	store := storage.New(cfg.DataDir)
 	enqueuer := &jobs.RiverEnqueuer{Client: riverClient}
 
-	app, err := bot.New(cfg.TelegramBotToken, users, cvs, store, enqueuer)
+	app, err := bot.New(cfg.TelegramBotToken, users, cvs, vacancies, matches, store, enqueuer)
 	if err != nil {
 		slog.Error("bot", "err", err)
 		os.Exit(1)

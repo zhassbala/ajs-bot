@@ -1,0 +1,259 @@
+package db
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"cv-extractor/internal/models"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type MatchesRepo struct {
+	pool *pgxpool.Pool
+}
+
+func NewMatchesRepo(pool *pgxpool.Pool) *MatchesRepo {
+	return &MatchesRepo{pool: pool}
+}
+
+const matchColumns = `m.id, m.cv_id, m.vacancy_id, m.score, m.score_breakdown, m.form_answers, m.status, m.created_at`
+
+// vacancyColumnsV mirrors vacancyColumns but qualified with the "v" alias for JOIN queries.
+const vacancyColumnsV = `v.id, v.provider, v.external_id, v.url, v.company, v.title, v.description,
+	v.location, v.workplace, v.employment_type, v.posted_at, v.fingerprint, v.raw, v.job_context,
+	v.application_form, v.created_at`
+
+const matchVacancyColumns = matchColumns + `, ` + vacancyColumnsV
+
+func scanMatch(row pgx.Row) (*models.Match, error) {
+	var m models.Match
+	var status string
+	var score *int
+	err := row.Scan(
+		&m.ID, &m.CVID, &m.VacancyID, &score, &m.ScoreBreakdown, &m.FormAnswers, &status, &m.CreatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	m.Score = score
+	m.Status = models.MatchStatus(status)
+	return &m, nil
+}
+
+func scanMatchWithVacancy(row pgx.Row) (*models.MatchWithVacancy, error) {
+	var mv models.MatchWithVacancy
+	var status string
+	var score *int
+	err := row.Scan(
+		&mv.ID, &mv.CVID, &mv.VacancyID, &score, &mv.ScoreBreakdown, &mv.FormAnswers, &status, &mv.CreatedAt,
+		&mv.Vacancy.ID, &mv.Vacancy.Provider, &mv.Vacancy.ExternalID, &mv.Vacancy.URL, &mv.Vacancy.Company,
+		&mv.Vacancy.Title, &mv.Vacancy.Description, &mv.Vacancy.Location, &mv.Vacancy.Workplace,
+		&mv.Vacancy.EmploymentType, &mv.Vacancy.PostedAt, &mv.Vacancy.Fingerprint, &mv.Vacancy.Raw,
+		&mv.Vacancy.JobContext, &mv.Vacancy.ApplicationForm, &mv.Vacancy.CreatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	mv.Score = score
+	mv.Status = models.MatchStatus(status)
+	return &mv, nil
+}
+
+// CreateBatch inserts matches for a CV against multiple vacancies, ignoring conflicts.
+func (r *MatchesRepo) CreateBatch(ctx context.Context, cvID uuid.UUID, vacancyIDs []uuid.UUID) (int64, error) {
+	if len(vacancyIDs) == 0 {
+		return 0, nil
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin matches tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var n int64
+	for _, vid := range vacancyIDs {
+		tag, err := tx.Exec(ctx, `
+			INSERT INTO matches (cv_id, vacancy_id, status)
+			VALUES ($1, $2, 'new')
+			ON CONFLICT (cv_id, vacancy_id) DO NOTHING`, cvID, vid)
+		if err != nil {
+			return 0, fmt.Errorf("insert match: %w", err)
+		}
+		n += tag.RowsAffected()
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit matches tx: %w", err)
+	}
+	return n, nil
+}
+
+func (r *MatchesRepo) SetScore(ctx context.Context, id uuid.UUID, score int, breakdown json.RawMessage) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE matches SET score = $2, score_breakdown = $3, status = 'scored'
+		WHERE id = $1`, id, score, breakdown)
+	if err != nil {
+		return fmt.Errorf("set score: %w", err)
+	}
+	return nil
+}
+
+func (r *MatchesRepo) SetStatus(ctx context.Context, id uuid.UUID, status models.MatchStatus) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE matches SET status = $2 WHERE id = $1`, id, string(status))
+	if err != nil {
+		return fmt.Errorf("set status: %w", err)
+	}
+	return nil
+}
+
+func (r *MatchesRepo) SetFormAnswers(ctx context.Context, id uuid.UUID, answers json.RawMessage) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE matches SET form_answers = $2 WHERE id = $1`, id, answers)
+	if err != nil {
+		return fmt.Errorf("set form answers: %w", err)
+	}
+	return nil
+}
+
+// ListForDelivery returns scored, unsent matches for a user above the minimum score, newest first.
+func (r *MatchesRepo) ListForDelivery(ctx context.Context, userID uuid.UUID, minScore int, limit int) ([]models.MatchWithVacancy, error) {
+	if limit <= 0 {
+		limit = 7
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT `+matchVacancyColumns+`
+		FROM matches m
+		JOIN vacancies v ON v.id = m.vacancy_id
+		JOIN cvs c ON c.id = m.cv_id
+		WHERE c.user_id = $1 AND m.status = 'scored' AND m.score >= $2
+		ORDER BY m.score DESC, m.created_at DESC
+		LIMIT $3`, userID, minScore, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list for delivery: %w", err)
+	}
+	defer rows.Close()
+
+	var out []models.MatchWithVacancy
+	for rows.Next() {
+		mv, err := scanMatchWithVacancy(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *mv)
+	}
+	return out, rows.Err()
+}
+
+// CountBrowsableByUser returns the number of non-dismissed scored matches.
+func (r *MatchesRepo) CountBrowsableByUser(ctx context.Context, userID uuid.UUID) (int, error) {
+	var count int
+	err := r.pool.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM matches m
+		JOIN cvs c ON c.id = m.cv_id
+		WHERE c.user_id = $1 AND m.status IN ('scored', 'sent', 'saved')`,
+		userID,
+	).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("count browsable matches: %w", err)
+	}
+	return count, nil
+}
+
+// ListScoredByUser returns non-dismissed scored matches for a user with pagination.
+func (r *MatchesRepo) ListScoredByUser(ctx context.Context, userID uuid.UUID, offset, limit int) ([]models.MatchWithVacancy, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT `+matchVacancyColumns+`
+		FROM matches m
+		JOIN vacancies v ON v.id = m.vacancy_id
+		JOIN cvs c ON c.id = m.cv_id
+		WHERE c.user_id = $1 AND m.status IN ('scored', 'sent', 'saved')
+		ORDER BY m.score DESC, m.created_at DESC
+		LIMIT $2 OFFSET $3`, userID, limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("list scored by user: %w", err)
+	}
+	defer rows.Close()
+
+	var out []models.MatchWithVacancy
+	for rows.Next() {
+		mv, err := scanMatchWithVacancy(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *mv)
+	}
+	return out, rows.Err()
+}
+
+// ListNewByVacancy returns all matches with status 'new' for a given vacancy.
+func (r *MatchesRepo) ListNewByVacancy(ctx context.Context, vacancyID uuid.UUID) ([]models.Match, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, cv_id, vacancy_id, score, score_breakdown, form_answers, status, created_at
+		FROM matches WHERE vacancy_id = $1 AND status = 'new'`, vacancyID)
+	if err != nil {
+		return nil, fmt.Errorf("list new by vacancy: %w", err)
+	}
+	defer rows.Close()
+
+	var out []models.Match
+	for rows.Next() {
+		m, err := scanMatch(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *m)
+	}
+	return out, rows.Err()
+}
+
+// CountPendingScoring counts new matches for a user (not yet scored).
+func (r *MatchesRepo) CountPendingScoring(ctx context.Context, userID uuid.UUID) (int64, error) {
+	var n int64
+	err := r.pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM matches m
+		JOIN cvs c ON c.id = m.cv_id
+		WHERE c.user_id = $1 AND m.status = 'new'`, userID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("count pending scoring: %w", err)
+	}
+	return n, nil
+}
+
+func (r *MatchesRepo) GetByID(ctx context.Context, id uuid.UUID) (*models.Match, error) {
+	row := r.pool.QueryRow(ctx, `
+		SELECT id, cv_id, vacancy_id, score, score_breakdown, form_answers, status, created_at
+		FROM matches WHERE id = $1`, id)
+	m, err := scanMatch(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get match: %w", err)
+	}
+	return m, nil
+}
+
+func (r *MatchesRepo) GetByIDWithVacancy(ctx context.Context, id uuid.UUID) (*models.MatchWithVacancy, error) {
+	row := r.pool.QueryRow(ctx, `
+		SELECT `+matchVacancyColumns+`
+		FROM matches m
+		JOIN vacancies v ON v.id = m.vacancy_id
+		WHERE m.id = $1`, id)
+	mv, err := scanMatchWithVacancy(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get match with vacancy: %w", err)
+	}
+	return mv, nil
+}

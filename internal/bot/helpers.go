@@ -16,6 +16,8 @@ const (
 	btnProfile = "👤 Profile"
 	btnMyCVs   = "📄 My CVs"
 	btnAddCV   = "➕ Add CV"
+	btnSearch  = "🔍 Search jobs"
+	btnJobs    = "💼 Matched jobs"
 )
 
 func (a *App) downloadFile(doc *tele.Document) (io.ReadCloser, error) {
@@ -80,6 +82,7 @@ func esc(s string) string {
 func homeKeyboard() *tele.ReplyMarkup {
 	m := &tele.ReplyMarkup{ResizeKeyboard: true}
 	m.Reply(
+		m.Row(m.Text(btnSearch), m.Text(btnJobs)),
 		m.Row(m.Text(btnProfile), m.Text(btnMyCVs)),
 		m.Row(m.Text(btnAddCV)),
 	)

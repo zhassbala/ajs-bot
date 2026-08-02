@@ -24,7 +24,7 @@ func (a *App) handleStart(c tele.Context) error {
 	switch u.OnboardingStep {
 	case models.OnboardingDone:
 		return c.Send(
-			fmt.Sprintf("Welcome back, <b>%s</b>!\n\nUse the menu below to manage your profile and CVs.", esc(u.DisplayName())),
+			fmt.Sprintf("Welcome back, <b>%s</b>!\n\nUse the menu below to search jobs, browse matches, or manage your profile.", esc(u.DisplayName())),
 			homeKeyboard(),
 		)
 	case models.OnboardingAwaitLastName:
@@ -65,7 +65,7 @@ func (a *App) handleText(c tele.Context) error {
 
 	// Reply keyboard aliases — escape any mid-form edit.
 	switch text {
-	case btnProfile, btnMyCVs, btnAddCV:
+	case btnProfile, btnMyCVs, btnAddCV, btnSearch, btnJobs:
 		if u.OnboardingStep != models.OnboardingDone {
 			return c.Send("Finish onboarding first — tap /start.")
 		}
@@ -77,6 +77,10 @@ func (a *App) handleText(c tele.Context) error {
 			return a.handleCVs(c)
 		case btnAddCV:
 			return a.handleAddCV(c)
+		case btnSearch:
+			return a.handleSearch(c)
+		case btnJobs:
+			return a.handleJobs(c)
 		}
 	}
 

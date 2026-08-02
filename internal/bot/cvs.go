@@ -92,16 +92,39 @@ func (a *App) sendCVMenu(c tele.Context, u *models.User, id uuid.UUID) error {
 	}
 	m := &tele.ReplyMarkup{}
 	sid := id.String()
+	activeLabel := "Activate"
+	if cv.IsActive {
+		activeLabel = "Deactivate"
+	}
 	m.Inline(
 		m.Row(m.Data("View context", "cv_ctx", sid)),
 		m.Row(m.Data("Edit context", "cv_efields", sid)),
 		m.Row(m.Data("Edit title", "cv_title", sid)),
 		m.Row(m.Data("Download PDF", "cv_dl", sid)),
+		m.Row(m.Data(activeLabel, "cv_active", sid)),
 		m.Row(m.Data("Delete", "cv_del", sid)),
 		m.Row(m.Data("« Back", "cv_list")),
 	)
-	text := fmt.Sprintf("<b>%s</b>\nStatus: %s", esc(cv.Title), statusLabel(cv.Status))
+	status := statusLabel(cv.Status)
+	active := "inactive"
+	if cv.IsActive {
+		active = "active"
+	}
+	text := fmt.Sprintf("<b>%s</b>\nStatus: %s · %s", esc(cv.Title), status, active)
 	return c.EditOrSend(text, m)
+}
+
+func (a *App) toggleCVActive(c tele.Context, u *models.User, id uuid.UUID) error {
+	ctx := context.Background()
+	cv, err := a.loadOwnedCV(c, u, id)
+	if cv == nil {
+		return err
+	}
+	if err := a.CVs.SetActive(ctx, id, u.ID, !cv.IsActive); err != nil {
+		return c.EditOrSend(somethingWrong)
+	}
+	respondToast(c, "Updated")
+	return a.sendCVMenu(c, u, id)
 }
 
 func (a *App) sendCVContext(c tele.Context, u *models.User, id uuid.UUID) error {

@@ -11,6 +11,7 @@ import (
 	"cv-extractor/internal/config"
 	"cv-extractor/internal/db"
 	"cv-extractor/internal/jobs"
+	"cv-extractor/internal/providers"
 	"cv-extractor/internal/storage"
 
 	"github.com/joho/godotenv"
@@ -52,14 +53,29 @@ func main() {
 
 	users := db.NewUsersRepo(pool)
 	cvs := db.NewCVsRepo(pool)
+	vacancies := db.NewVacanciesRepo(pool)
+	matches := db.NewMatchesRepo(pool)
 	store := storage.New(cfg.DataDir)
+	workable := providers.NewWorkable()
 
 	workers := river.NewWorkers()
 	jobs.RegisterDigestWorker(workers, jobs.WorkerDeps{
 		Pool:      pool,
-		CVs:       cvs,
 		Users:     users,
+		CVs:       cvs,
 		Store:     store,
+		Bot:       tgBot,
+		OllamaURL: cfg.OllamaURL,
+		Model:     cfg.OllamaModel,
+	})
+	searchSet := jobs.RegisterSearchWorkers(workers, jobs.WorkerDeps{
+		Pool:      pool,
+		Users:     users,
+		CVs:       cvs,
+		Vacancies: vacancies,
+		Matches:   matches,
+		Providers: []providers.Provider{workable},
+		FormFetch: workable,
 		Bot:       tgBot,
 		OllamaURL: cfg.OllamaURL,
 		Model:     cfg.OllamaModel,
@@ -70,6 +86,19 @@ func main() {
 		slog.Error("river client", "err", err)
 		os.Exit(1)
 	}
+
+	enqueuer := &jobs.RiverEnqueuer{Client: client}
+	searchSet.Search.Enqueuer = enqueuer
+	searchSet.Periodic.Enqueuer = enqueuer
+
+	// Periodic 12h search for users with active ready CVs.
+	client.PeriodicJobs().Add(river.NewPeriodicJob(
+		river.PeriodicInterval(12*time.Hour),
+		func() (river.JobArgs, *river.InsertOpts) {
+			return jobs.PeriodicSearchArgs{}, nil
+		},
+		&river.PeriodicJobOpts{},
+	))
 
 	if err := client.Start(ctx); err != nil {
 		slog.Error("river start", "err", err)

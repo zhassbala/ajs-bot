@@ -79,18 +79,64 @@ type User struct {
 }
 
 type CV struct {
-	ID             uuid.UUID       `json:"id"`
-	UserID         uuid.UUID       `json:"user_id"`
-	Title          string          `json:"title"`
-	StoragePath    string          `json:"storage_path"`
+	ID                uuid.UUID       `json:"id"`
+	UserID            uuid.UUID       `json:"user_id"`
+	Title             string          `json:"title"`
+	StoragePath       string          `json:"storage_path"`
 	TelegramFileID    *string         `json:"telegram_file_id,omitempty"`
 	TelegramMessageID *int            `json:"telegram_message_id,omitempty"`
 	Status            CVStatus        `json:"status"`
+	IsActive          bool            `json:"is_active"`
 	Context           json.RawMessage `json:"context,omitempty"`
 	PlainText         *string         `json:"plain_text,omitempty"`
 	ErrorMessage      *string         `json:"error_message,omitempty"`
 	CreatedAt         time.Time       `json:"created_at"`
 	UpdatedAt         time.Time       `json:"updated_at"`
+}
+
+type MatchStatus string
+
+const (
+	MatchStatusNew       MatchStatus = "new"
+	MatchStatusScored    MatchStatus = "scored"
+	MatchStatusSent      MatchStatus = "sent"
+	MatchStatusSaved     MatchStatus = "saved"
+	MatchStatusDismissed MatchStatus = "dismissed"
+)
+
+type Vacancy struct {
+	ID              uuid.UUID       `json:"id"`
+	Provider        string          `json:"provider"`
+	ExternalID      string          `json:"external_id"`
+	URL             *string         `json:"url,omitempty"`
+	Company         *string         `json:"company,omitempty"`
+	Title           *string         `json:"title,omitempty"`
+	Description     *string         `json:"description,omitempty"`
+	Location        *string         `json:"location,omitempty"`
+	Workplace       *string         `json:"workplace,omitempty"`
+	EmploymentType  *string         `json:"employment_type,omitempty"`
+	PostedAt        *time.Time      `json:"posted_at,omitempty"`
+	Fingerprint     *string         `json:"fingerprint,omitempty"`
+	Raw             json.RawMessage `json:"raw,omitempty"`
+	JobContext      json.RawMessage `json:"job_context,omitempty"`
+	ApplicationForm json.RawMessage `json:"application_form,omitempty"`
+	CreatedAt       time.Time       `json:"created_at"`
+}
+
+type Match struct {
+	ID             uuid.UUID       `json:"id"`
+	CVID           uuid.UUID       `json:"cv_id"`
+	VacancyID      uuid.UUID       `json:"vacancy_id"`
+	Score          *int            `json:"score,omitempty"`
+	ScoreBreakdown json.RawMessage `json:"score_breakdown,omitempty"`
+	FormAnswers    json.RawMessage `json:"form_answers,omitempty"`
+	Status         MatchStatus     `json:"status"`
+	CreatedAt      time.Time       `json:"created_at"`
+}
+
+type MatchWithVacancy struct {
+	Match
+	Vacancy Vacancy `json:"vacancy"`
 }
 
 func (u *User) DisplayName() string {

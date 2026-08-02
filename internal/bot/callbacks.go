@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"cv-extractor/internal/models"
@@ -112,6 +113,13 @@ func (a *App) handleCallback(c tele.Context) error {
 			return c.EditOrSend("Invalid CV.")
 		}
 		return a.sendSkillEditFields(c, u, id)
+	case "cv_active":
+		respondToast(c, "Updated")
+		id, err := uuid.Parse(payload)
+		if err != nil {
+			return c.EditOrSend("Invalid CV.")
+		}
+		return a.toggleCVActive(c, u, id)
 	case "cv_title":
 		respondToast(c, "Title")
 		id, err := uuid.Parse(payload)
@@ -130,6 +138,34 @@ func (a *App) handleCallback(c tele.Context) error {
 			return c.Send("Invalid CV.")
 		}
 		return a.startContextEdit(c, u, id, models.ContextEditField(parts[1]))
+	case "jobs_page":
+		page := 0
+		fmt.Sscanf(payload, "%d", &page)
+		return a.sendJobsList(c, u, page, true)
+	case "job_menu":
+		id, page, err := parseMatchPagePayload(payload)
+		if err != nil {
+			return c.EditOrSend("Invalid job.")
+		}
+		return a.sendJobMenu(c, u, id, page)
+	case "job_save":
+		id, page, err := parseMatchPagePayload(payload)
+		if err != nil {
+			return c.EditOrSend("Invalid job.")
+		}
+		return a.handleJobSave(c, u, id, page)
+	case "job_skip":
+		id, page, err := parseMatchPagePayload(payload)
+		if err != nil {
+			return c.EditOrSend("Invalid job.")
+		}
+		return a.handleJobSkip(c, u, id, page)
+	case "job_answers":
+		id, _, err := parseMatchPagePayload(payload)
+		if err != nil {
+			return c.EditOrSend("Invalid job.")
+		}
+		return a.handleJobAnswers(c, u, id)
 	}
 	_ = c.Respond()
 	return nil

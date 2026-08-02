@@ -11,6 +11,10 @@ import (
 // JobEnqueuer abstracts job submission so Redis/asynq can replace River later.
 type JobEnqueuer interface {
 	EnqueueDigestCV(ctx context.Context, tx pgx.Tx, cvID uuid.UUID) error
+	EnqueueSearchJobs(ctx context.Context, userID uuid.UUID, opts *SearchJobsArgs) error
+	EnqueuePrepareAnswers(ctx context.Context, matchID uuid.UUID) error
+	EnqueueDeliverDigest(ctx context.Context, userID uuid.UUID, opts *DeliverArgs) error
+	EnqueueExtractVacancyBatch(ctx context.Context, vacancyIDs []uuid.UUID) error
 }
 
 // RiverEnqueuer implements JobEnqueuer using River.
@@ -28,12 +32,45 @@ func (e *RiverEnqueuer) EnqueueDigestCV(ctx context.Context, tx pgx.Tx, cvID uui
 	return err
 }
 
+func (e *RiverEnqueuer) EnqueueSearchJobs(ctx context.Context, userID uuid.UUID, opts *SearchJobsArgs) error {
+	args := SearchJobsArgs{UserID: userID.String()}
+	if opts != nil {
+		args = *opts
+		args.UserID = userID.String()
+	}
+	_, err := e.Client.Insert(ctx, args, &river.InsertOpts{Queue: river.QueueDefault})
+	return err
+}
+
+func (e *RiverEnqueuer) EnqueuePrepareAnswers(ctx context.Context, matchID uuid.UUID) error {
+	args := PrepareAnswersArgs{MatchID: matchID.String()}
+	_, err := e.Client.Insert(ctx, args, &river.InsertOpts{Queue: QueueScoring})
+	return err
+}
+
+func (e *RiverEnqueuer) EnqueueDeliverDigest(ctx context.Context, userID uuid.UUID, opts *DeliverArgs) error {
+	args := DeliverArgs{UserID: userID.String()}
+	if opts != nil {
+		args = *opts
+		args.UserID = userID.String()
+	}
+	_, err := e.Client.Insert(ctx, args, &river.InsertOpts{Queue: river.QueueDefault})
+	return err
+}
+
+func (e *RiverEnqueuer) EnqueueExtractVacancyBatch(ctx context.Context, vacancyIDs []uuid.UUID) error {
+	for _, id := range vacancyIDs {
+		args := ExtractVacancyArgs{VacancyID: id.String()}
+		if _, err := e.Client.Insert(ctx, args, &river.InsertOpts{Queue: QueueScoring}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // DigestCVArgs is the River job payload for CV digestion.
 type DigestCVArgs struct {
 	CVID string `json:"cv_id"`
 }
 
 func (DigestCVArgs) Kind() string { return "digest_cv" }
-
-// Future: SearchJobs worker will read cvs.context (search.queries, search.exclude_keywords).
-// See search.go stub.

@@ -320,13 +320,18 @@ func GenerateProfile(cvText, model, apiURL string) (CVProfile, []byte, error) {
 }
 
 func callOllama(cvText, model, apiURL string) (string, error) {
+	return CallOllama(systemPrompt, "Parse this CV:\n\n"+cvText, cvProfileSchema, model, apiURL)
+}
+
+// CallOllama sends a structured prompt to the Ollama chat API and returns the cleaned content.
+func CallOllama(systemPrompt, userContent string, schema map[string]any, model, apiURL string) (string, error) {
 	reqBody := ollamaRequest{
 		Model: model,
 		Messages: []ollamaMessage{
 			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: "Parse this CV:\n\n" + cvText},
+			{Role: "user", Content: userContent},
 		},
-		Format: cvProfileSchema,
+		Format: schema,
 		Stream: false,
 		Options: map[string]any{
 			"temperature": 0,
