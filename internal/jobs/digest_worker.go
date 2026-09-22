@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"html"
 	"log/slog"
@@ -54,7 +55,7 @@ func (w *DigestWorker) Work(ctx context.Context, job *river.Job[DigestCVArgs]) e
 	if err != nil {
 		msg := err.Error()
 		_ = w.CVs.SetStatus(ctx, cv.ID, models.CVStatusFailed, &msg)
-		w.notify(ctx, cv, false, "", msg, digest.ContactInfo{})
+		w.notify(ctx, cv, false, "", msg, digest.ContactInfo{}, []string{})
 		return nil // permanent: bad/missing file
 	}
 
@@ -64,7 +65,7 @@ func (w *DigestWorker) Work(ctx context.Context, job *river.Job[DigestCVArgs]) e
 		last := job.Attempt >= job.MaxAttempts
 		if last {
 			_ = w.CVs.SetStatus(ctx, cv.ID, models.CVStatusFailed, &msg)
-			w.notify(ctx, cv, false, "", msg, digest.ContactInfo{})
+			w.notify(ctx, cv, false, "", msg, digest.ContactInfo{}, []string{})
 		}
 		return err // retry while Ollama/network flakes
 	}
@@ -73,12 +74,26 @@ func (w *DigestWorker) Work(ctx context.Context, job *river.Job[DigestCVArgs]) e
 		return err
 	}
 
+	// Merge extracted preferences with existing user preferences
+	user, _ := w.Users.GetByID(ctx, cv.UserID)
+	var existing digest.UserPreferences
+	if user != nil && len(user.Preferences) > 0 {
+		_ = json.Unmarshal(user.Preferences, &existing)
+	} else {
+		existing = digest.DefaultUserPreferences()
+	}
+	merged := digest.MergeExtractedPreferences(existing, profile.Preferences)
+	if prefsRaw, err := json.Marshal(merged); err == nil {
+		_ = w.Users.SetPreferencesRaw(ctx, cv.UserID, prefsRaw)
+	}
+	missing := digest.MissingPreferenceFields(merged)
+
 	role := strings.TrimSpace(profile.Candidate.PrimaryRole.Value)
-	w.notify(ctx, cv, true, role, "", profile.Contact)
+	w.notify(ctx, cv, true, role, "", profile.Contact, missing)
 	return nil
 }
 
-func (w *DigestWorker) notify(ctx context.Context, cv *models.CV, ok bool, role, errMsg string, contact digest.ContactInfo) {
+func (w *DigestWorker) notify(ctx context.Context, cv *models.CV, ok bool, role, errMsg string, contact digest.ContactInfo, missingPrefs []string) {
 	if w.Bot == nil {
 		return
 	}
@@ -106,11 +121,19 @@ func (w *DigestWorker) notify(ctx context.Context, cv *models.CV, ok bool, role,
 		text = fmt.Sprintf("❌ Digest failed: <b>%s</b>\n%s", title, html.EscapeString(errMsg))
 	}
 
+	// Append missing preferences notification if any
+	if ok && len(missingPrefs) > 0 {
+		text += "\n\nℹ️ Couldn't detect from your CV: " + strings.Join(missingPrefs, ", ") + ".\nSet them anytime in ⚙️ Preferences."
+	}
+
 	m := &tele.ReplyMarkup{}
 	sid := cv.ID.String()
 	rows := []tele.Row{
 		m.Row(m.Data("View summary", "cv_ctx", sid)),
 		m.Row(m.Data("Edit context", "cv_efields", sid)),
+	}
+	if ok {
+		rows = append(rows, m.Row(m.Data("⚙️ Set preferences", "pref_menu")))
 	}
 	if ok && contact.HasAny() {
 		rows = append(rows, m.Row(m.Data("Update profile from CV?", "contact_yes", sid)))

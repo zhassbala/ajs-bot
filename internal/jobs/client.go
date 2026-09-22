@@ -75,6 +75,7 @@ func RegisterSearchWorkers(workers *river.Workers, deps WorkerDeps) *SearchWorke
 		Vacancies: deps.Vacancies,
 		Matches:   deps.Matches,
 		CVs:       deps.CVs,
+		Users:     deps.Users,
 		OllamaURL: deps.OllamaURL,
 		Model:     deps.Model,
 	})

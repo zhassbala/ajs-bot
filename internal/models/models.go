@@ -59,6 +59,13 @@ const (
 	ContextEditSkillDevOps     ContextEditField = "skill_devops"
 	ContextEditSkillTools      ContextEditField = "skill_tools"
 	ContextEditDomains         ContextEditField = "domains"
+	EditPrefLanguages          ProfileEditField = "pref_languages"
+	EditPrefRegion             ProfileEditField = "pref_region"
+	EditPrefTimezone           ProfileEditField = "pref_timezone"
+	EditPrefIndustriesLike     ProfileEditField = "pref_industries_preferred"
+	EditPrefIndustriesExclude  ProfileEditField = "pref_industries_excluded"
+	EditPrefSalary             ProfileEditField = "pref_salary"
+	EditPrefNotes              ProfileEditField = "pref_notes"
 )
 
 type User struct {
@@ -74,6 +81,7 @@ type User struct {
 	EditField      ProfileEditField `json:"edit_field"`
 	EditCVID       *uuid.UUID       `json:"edit_cv_id,omitempty"`
 	ContextEdit    ContextEditField `json:"context_edit"`
+	Preferences    json.RawMessage  `json:"preferences,omitempty"`
 	CreatedAt      time.Time        `json:"created_at"`
 	UpdatedAt      time.Time        `json:"updated_at"`
 }
@@ -102,6 +110,7 @@ const (
 	MatchStatusSent      MatchStatus = "sent"
 	MatchStatusSaved     MatchStatus = "saved"
 	MatchStatusDismissed MatchStatus = "dismissed"
+	MatchStatusExcluded  MatchStatus = "excluded"
 )
 
 type Vacancy struct {

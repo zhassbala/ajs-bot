@@ -138,6 +138,17 @@ func (a *App) handleText(c tele.Context) error {
 		return a.sendSavedProfile(c, u.ID)
 	case models.EditAwaitCV:
 		return c.Send("Send a PDF document to add a CV, or /cancel.")
+	case models.EditPrefLanguages, models.EditPrefRegion, models.EditPrefTimezone,
+		models.EditPrefIndustriesLike, models.EditPrefIndustriesExclude, models.EditPrefSalary, models.EditPrefNotes:
+		if err := a.applyPreferenceField(ctx, u.ID, u.EditField, text); err != nil {
+			return c.Send(somethingWrong)
+		}
+		_ = a.Users.ClearEditState(ctx, u.ID)
+		u2, _ := a.Users.GetByID(ctx, u.ID)
+		if u2 == nil {
+			return c.Send("Saved.")
+		}
+		return a.sendPreferencesMenu(c, u2)
 	}
 
 	if u.ContextEdit != models.ContextEditNone && u.EditCVID != nil {

@@ -1,0 +1,260 @@
+package bot
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+
+	"cv-extractor/internal/digest"
+	"cv-extractor/internal/models"
+
+	"github.com/google/uuid"
+	tele "gopkg.in/telebot.v3"
+)
+
+func (a *App) handlePreferencesMenu(c tele.Context) error {
+	u, err := a.requireUser(c)
+	if err != nil || u == nil {
+		return err
+	}
+	return a.sendPreferencesMenu(c, u)
+}
+
+func (a *App) sendPreferencesMenu(c tele.Context, u *models.User) error {
+	text := formatPreferences(u)
+	m := &tele.ReplyMarkup{}
+	m.Inline(
+		m.Row(m.Data("Spoken languages", "pref_languages")),
+		m.Row(m.Data("Region", "pref_region")),
+		m.Row(m.Data("Timezone", "pref_timezone")),
+		m.Row(m.Data("Preferred industries", "pref_industries_preferred")),
+		m.Row(m.Data("Excluded industries", "pref_industries_excluded")),
+		m.Row(m.Data("Salary expectations", "pref_salary")),
+		m.Row(m.Data("Personal preferences", "pref_notes")),
+		m.Row(
+			m.Data("🔗 Languages dealbreaker: OFF", "pref_toggle|languages"),
+			m.Data("🔗 Industries dealbreaker: ON", "pref_toggle|industries"),
+		),
+		m.Row(
+			m.Data("🔗 Salary dealbreaker: ON", "pref_toggle|salary"),
+			m.Data("🔗 Location dealbreaker: OFF", "pref_toggle|location"),
+		),
+		m.Row(m.Data("« Back", "prof_menu")),
+	)
+	return c.EditOrSend(text, m)
+}
+
+func formatPreferences(u *models.User) string {
+	var prefs digest.UserPreferences
+	if len(u.Preferences) > 0 {
+		if err := json.Unmarshal(u.Preferences, &prefs); err != nil {
+			slog.Warn("unmarshal preferences", "user_id", u.ID, "err", err)
+		}
+	} else {
+		prefs = digest.DefaultUserPreferences()
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "<b>⚙️ Preferences</b>\n\n")
+
+	// Languages
+	langDealbreakerTag := "🔗 ON"
+	if !prefs.Languages.Dealbreaker {
+		langDealbreakerTag = "OFF"
+	}
+	langList := "—"
+	if len(prefs.Languages.Spoken) > 0 {
+		langList = strings.Join(digest.SkillNames(prefs.Languages.Spoken), ", ")
+	}
+	fmt.Fprintf(&b, "<b>Spoken languages</b> [%s]\n%s\n\n", langDealbreakerTag, esc(langList))
+
+	// Location
+	region := "—"
+	if strings.TrimSpace(prefs.Location.Region.Value) != "" {
+		region = esc(prefs.Location.Region.Value)
+	}
+	timezone := "—"
+	if strings.TrimSpace(prefs.Location.Timezone.Value) != "" {
+		timezone = esc(prefs.Location.Timezone.Value)
+	}
+	locDealbreakerTag := "🔗 ON"
+	if !prefs.Location.Dealbreaker {
+		locDealbreakerTag = "OFF"
+	}
+	fmt.Fprintf(&b, "<b>Location / Timezone</b> [%s]\nRegion: %s\nTimezone: %s\n\n", locDealbreakerTag, region, timezone)
+
+	// Industries
+	indDealbreakerTag := "🔗 ON"
+	if !prefs.Industries.Dealbreaker {
+		indDealbreakerTag = "OFF"
+	}
+	preferredList := "—"
+	if len(prefs.Industries.Preferred) > 0 {
+		preferredList = strings.Join(digest.SkillNames(prefs.Industries.Preferred), ", ")
+	}
+	excludedList := "—"
+	if len(prefs.Industries.Excluded) > 0 {
+		excludedList = strings.Join(prefs.Industries.Excluded, ", ")
+	}
+	fmt.Fprintf(&b, "<b>Industries</b> [%s]\nPreferred: %s\nExcluded: %s\n\n", indDealbreakerTag, esc(preferredList), esc(excludedList))
+
+	// Salary
+	salDealbreakerTag := "🔗 ON"
+	if !prefs.Salary.Dealbreaker {
+		salDealbreakerTag = "OFF"
+	}
+	salaryStr := "—"
+	if prefs.Salary.Currency != "" {
+		var parts []string
+		if prefs.Salary.TargetMinimum > 0 {
+			parts = append(parts, fmt.Sprintf("Target: %.0f %s/%s", prefs.Salary.TargetMinimum, prefs.Salary.Currency, prefs.Salary.Period))
+		}
+		if prefs.Salary.AbsoluteMinimum > 0 {
+			parts = append(parts, fmt.Sprintf("Floor: %.0f %s/%s", prefs.Salary.AbsoluteMinimum, prefs.Salary.Currency, prefs.Salary.Period))
+		}
+		if len(parts) > 0 {
+			salaryStr = strings.Join(parts, " | ")
+		}
+	}
+	fmt.Fprintf(&b, "<b>Salary expectations</b> [%s]\n%s\n\n", salDealbreakerTag, esc(salaryStr))
+
+	// Personal notes
+	notes := "—"
+	if strings.TrimSpace(prefs.PersonalNotes) != "" {
+		notes = esc(prefs.PersonalNotes)
+	}
+	fmt.Fprintf(&b, "<b>Personal preferences</b>\n%s", notes)
+
+	return b.String()
+}
+
+func (a *App) startPreferenceEdit(c tele.Context, u *models.User, field models.ProfileEditField) error {
+	ctx := context.Background()
+	_ = a.Users.SetEditField(ctx, u.ID, field)
+
+	hint := "Send the new value."
+	placeholder := ""
+
+	switch field {
+	case models.EditPrefLanguages:
+		hint = "Send a comma-separated list of languages (e.g., english, german, spanish)."
+		placeholder = "english, german"
+	case models.EditPrefRegion:
+		hint = "Send your region/country."
+		placeholder = "EU / Germany"
+	case models.EditPrefTimezone:
+		hint = "Send your timezone (e.g., UTC+2, CET, EST)."
+		placeholder = "UTC+2"
+	case models.EditPrefIndustriesLike:
+		hint = "Send preferred industries as comma-separated list."
+		placeholder = "fintech, media"
+	case models.EditPrefIndustriesExclude:
+		hint = "Send excluded industries as comma-separated list."
+		placeholder = "adult, gambling, weapons"
+	case models.EditPrefSalary:
+		hint = "Send in format: currency, period, target_min, absolute_min\ne.g.: usd, monthly, 5000, 3500"
+		placeholder = "usd, monthly, 5000, 3500"
+	case models.EditPrefNotes:
+		hint = "Send any personal preferences or notes."
+		placeholder = "I prefer remote work"
+	}
+
+	return c.Send(
+		fmt.Sprintf("%s\n%s\n/cancel to abort.", hint, ""),
+		forceReply(placeholder),
+	)
+}
+
+func (a *App) applyPreferenceField(ctx context.Context, userID uuid.UUID, field models.ProfileEditField, text string) error {
+	// Load current preferences
+	user, err := a.Users.GetByID(ctx, userID)
+	if err != nil || user == nil {
+		return fmt.Errorf("load user: %w", err)
+	}
+
+	var prefs digest.UserPreferences
+	if len(user.Preferences) > 0 {
+		if err := json.Unmarshal(user.Preferences, &prefs); err != nil {
+			slog.Warn("unmarshal preferences", "user_id", userID, "err", err)
+		}
+	} else {
+		prefs = digest.DefaultUserPreferences()
+	}
+
+	text = strings.TrimSpace(text)
+
+	// Update the appropriate field
+	switch field {
+	case models.EditPrefLanguages:
+		prefs.Languages.Spoken = digest.SkillsFromCSV(text)
+	case models.EditPrefRegion:
+		prefs.Location.Region = digest.ConfidentString{Value: text, Confidence: 1.0}
+	case models.EditPrefTimezone:
+		prefs.Location.Timezone = digest.ConfidentString{Value: text, Confidence: 1.0}
+	case models.EditPrefIndustriesLike:
+		prefs.Industries.Preferred = digest.SkillsFromCSV(text)
+	case models.EditPrefIndustriesExclude:
+		prefs.Industries.Excluded = splitCSVLower(text)
+	case models.EditPrefSalary:
+		if text != "" {
+			parts := splitCSV(text)
+			if len(parts) >= 2 {
+				prefs.Salary.Currency = strings.ToLower(parts[0])
+				prefs.Salary.Period = strings.ToLower(parts[1])
+			}
+			if len(parts) >= 3 {
+				if target, err := strconv.ParseFloat(parts[2], 64); err == nil {
+					prefs.Salary.TargetMinimum = target
+				}
+			}
+			if len(parts) >= 4 {
+				if floor, err := strconv.ParseFloat(parts[3], 64); err == nil {
+					prefs.Salary.AbsoluteMinimum = floor
+				}
+			}
+		}
+	case models.EditPrefNotes:
+		prefs.PersonalNotes = text
+	}
+
+	// Save preferences
+	raw, err := json.Marshal(prefs)
+	if err != nil {
+		return fmt.Errorf("marshal preferences: %w", err)
+	}
+	return a.Users.SetPreferencesRaw(ctx, userID, raw)
+}
+
+func (a *App) togglePreferenceDealbreaker(ctx context.Context, u *models.User, category string) error {
+	// Load current preferences
+	var prefs digest.UserPreferences
+	if len(u.Preferences) > 0 {
+		if err := json.Unmarshal(u.Preferences, &prefs); err != nil {
+			slog.Warn("unmarshal preferences", "user_id", u.ID, "err", err)
+		}
+	} else {
+		prefs = digest.DefaultUserPreferences()
+	}
+
+	// Toggle the appropriate category
+	switch strings.ToLower(category) {
+	case "languages":
+		prefs.Languages.Dealbreaker = !prefs.Languages.Dealbreaker
+	case "industries":
+		prefs.Industries.Dealbreaker = !prefs.Industries.Dealbreaker
+	case "salary":
+		prefs.Salary.Dealbreaker = !prefs.Salary.Dealbreaker
+	case "location":
+		prefs.Location.Dealbreaker = !prefs.Location.Dealbreaker
+	}
+
+	// Save preferences
+	raw, err := json.Marshal(prefs)
+	if err != nil {
+		return fmt.Errorf("marshal preferences: %w", err)
+	}
+	return a.Users.SetPreferencesRaw(ctx, u.ID, raw)
+}

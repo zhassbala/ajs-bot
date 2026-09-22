@@ -49,6 +49,7 @@ func profileKeyboard() *tele.ReplyMarkup {
 		m.Row(m.Data("Set phone", "prof_phone")),
 		m.Row(m.Data("Set LinkedIn", "prof_linkedin")),
 		m.Row(m.Data("Set GitHub", "prof_github")),
+		m.Row(m.Data("⚙️ Preferences", "pref_menu")),
 	)
 	return m
 }

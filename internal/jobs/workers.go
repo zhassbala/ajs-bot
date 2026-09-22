@@ -32,6 +32,7 @@ func (ExtractVacancyArgs) Kind() string { return "extract_vacancy" }
 type ExtractVacancyWorker struct {
 	river.WorkerDefaults[ExtractVacancyArgs]
 	CVs       *db.CVsRepo
+	Users     *db.UsersRepo
 	Vacancies *db.VacanciesRepo
 	Matches   *db.MatchesRepo
 	OllamaURL string
@@ -105,7 +106,26 @@ func (w *ExtractVacancyWorker) scoreMatch(ctx context.Context, m *models.Match, 
 	if err := json.Unmarshal(cv.Context, &profile); err != nil {
 		return fmt.Errorf("unmarshal cv context: %w", err)
 	}
-	score, breakdown := match.Score(profile, vac, job)
+
+	user, err := w.Users.GetByID(ctx, cv.UserID)
+	if err != nil {
+		return fmt.Errorf("load user: %w", err)
+	}
+
+	var prefs digest.UserPreferences
+	if user != nil && len(user.Preferences) > 0 {
+		if err := json.Unmarshal(user.Preferences, &prefs); err != nil {
+			slog.Warn("unmarshal user preferences", "user_id", cv.UserID, "err", err)
+		}
+	}
+
+	sig := match.EvaluatePreferences(prefs, vac, job)
+	if ok, reason := match.EligibilityFilter(prefs, sig); !ok {
+		bd := match.Breakdown{ExcludedReason: reason}
+		return w.Matches.SetExcluded(ctx, m.ID, match.BreakdownJSON(bd))
+	}
+
+	score, breakdown := match.Score(profile, prefs, sig, vac, job)
 	if err := w.Matches.SetScore(ctx, m.ID, score, match.BreakdownJSON(breakdown)); err != nil {
 		return fmt.Errorf("set score: %w", err)
 	}

@@ -14,9 +14,10 @@ import (
 
 // CVProfile is the layered Search Profile the SLM populates (one-time CV digest).
 type CVProfile struct {
-	Candidate Candidate   `json:"candidate"`
-	Search    SearchPrefs `json:"search"`
-	Contact   ContactInfo `json:"contact"`
+	Candidate   Candidate              `json:"candidate"`
+	Search      SearchPrefs            `json:"search"`
+	Contact     ContactInfo            `json:"contact"`
+	Preferences ExtractedPreferences   `json:"preferences"`
 }
 
 // Candidate holds factual information extracted from the CV.
@@ -225,8 +226,18 @@ var cvProfileSchema = map[string]any{
 			},
 			"required": []string{"email", "phone", "linkedin", "github"},
 		},
+		"preferences": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"spoken_languages": skillArraySchema(),
+				"region":           confidentStringSchema(),
+				"timezone":         confidentStringSchema(),
+				"preferred_industries": skillArraySchema(),
+			},
+			"required": []string{"spoken_languages", "region", "timezone", "preferred_industries"},
+		},
 	},
-	"required": []string{"candidate", "search", "contact"},
+	"required": []string{"candidate", "search", "contact", "preferences"},
 }
 
 const systemPrompt = `You are an expert technical recruiter parsing a CV into a Search Profile JSON schema.
@@ -265,6 +276,12 @@ Schema format required:
     "phone": "string",
     "linkedin": "string",
     "github": "string"
+  },
+  "preferences": {
+    "spoken_languages": [{ "name": "string (e.g. english, german)", "confidence": 0.0 }],
+    "region": { "value": "string (if CV mentions location)", "confidence": 0.0 },
+    "timezone": { "value": "string (e.g. UTC+2, CET)", "confidence": 0.0 },
+    "preferred_industries": [{ "name": "string (from work history domains)", "confidence": 0.0 }]
   }
 }`
 
@@ -447,6 +464,20 @@ func FormatProfile(p CVProfile) string {
 			fmt.Fprintf(&b, "🐙 %s\n", esc(gh))
 		}
 	}
+
+	if len(p.Preferences.SpokenLanguages) > 0 || p.Preferences.Region.Value != "" ||
+		p.Preferences.Timezone.Value != "" || len(p.Preferences.PreferredIndustries) > 0 {
+		b.WriteString("\n<b>Extracted Preferences</b>\n")
+		writeSkillLine(&b, "Spoken languages", p.Preferences.SpokenLanguages)
+		if p.Preferences.Region.Value != "" {
+			fmt.Fprintf(&b, "Region: %s\n", esc(p.Preferences.Region.Value))
+		}
+		if p.Preferences.Timezone.Value != "" {
+			fmt.Fprintf(&b, "Timezone: %s\n", esc(p.Preferences.Timezone.Value))
+		}
+		writeSkillLine(&b, "Preferred industries", p.Preferences.PreferredIndustries)
+	}
+
 	return strings.TrimRight(b.String(), "\n")
 }
 

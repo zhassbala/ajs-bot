@@ -93,9 +93,11 @@ func (r *MatchesRepo) CreateBatch(ctx context.Context, cvID uuid.UUID, vacancyID
 }
 
 func (r *MatchesRepo) SetScore(ctx context.Context, id uuid.UUID, score int, breakdown json.RawMessage) error {
+	// Only leave 'new'. A dismiss or exclude that landed while scoring was in
+	// flight must not be overwritten back to scored.
 	_, err := r.pool.Exec(ctx, `
 		UPDATE matches SET score = $2, score_breakdown = $3, status = 'scored'
-		WHERE id = $1`, id, score, breakdown)
+		WHERE id = $1 AND status = 'new'`, id, score, breakdown)
 	if err != nil {
 		return fmt.Errorf("set score: %w", err)
 	}
@@ -107,6 +109,15 @@ func (r *MatchesRepo) SetStatus(ctx context.Context, id uuid.UUID, status models
 		UPDATE matches SET status = $2 WHERE id = $1`, id, string(status))
 	if err != nil {
 		return fmt.Errorf("set status: %w", err)
+	}
+	return nil
+}
+
+func (r *MatchesRepo) SetExcluded(ctx context.Context, id uuid.UUID, breakdown json.RawMessage) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE matches SET status = 'excluded', score_breakdown = $2 WHERE id = $1`, id, breakdown)
+	if err != nil {
+		return fmt.Errorf("set excluded: %w", err)
 	}
 	return nil
 }

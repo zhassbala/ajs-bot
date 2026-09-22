@@ -10,28 +10,39 @@ import (
 
 // Breakdown is the deterministic score decomposition.
 type Breakdown struct {
-	RequiredMatches     []string `json:"required_matches"`
-	RequiredMisses      []string `json:"required_misses"`
-	NiceMatches         []string `json:"nice_matches"`
-	SeniorityMatch      bool     `json:"seniority_match"`
-	DomainMatches       []string `json:"domain_matches"`
-	DomainMisses        []string `json:"domain_misses"`
-	WorkplaceMatch      bool     `json:"workplace_match"`
-	EmploymentTypeMatch bool     `json:"employment_type_match"`
+	RequiredMatches        []string `json:"required_matches"`
+	RequiredMisses         []string `json:"required_misses"`
+	NiceMatches            []string `json:"nice_matches"`
+	SeniorityMatch         bool     `json:"seniority_match"`
+	DomainMatches          []string `json:"domain_matches"`
+	DomainMisses           []string `json:"domain_misses"`
+	WorkplaceMatch         bool     `json:"workplace_match"`
+	EmploymentTypeMatch    bool     `json:"employment_type_match"`
+	PreferredIndustryHits  []string `json:"preferred_industry_hits,omitempty"`
+	SalaryMeetsTarget      bool     `json:"salary_meets_target"`
+	ExcludedReason         string   `json:"excluded_reason,omitempty"`
+	SoftPenalties          []string `json:"soft_penalties,omitempty"`
 }
 
 const (
-	requiredMatchWeight = 12
-	niceMatchWeight     = 5
-	seniorityWeight     = 10
-	domainMatchWeight   = 8
-	workplaceWeight     = 5
-	employmentWeight    = 3
-	maxScore            = 100
+	requiredMatchWeight     = 12
+	niceMatchWeight         = 5
+	seniorityWeight         = 10
+	domainMatchWeight       = 8
+	workplaceWeight         = 5
+	employmentWeight        = 3
+	preferredIndustryWeight = 6
+	salaryTargetBonus       = 8
+	excludedIndustryPenalty = 10
+	languageMismatchPenalty = 10
+	salaryAbsolutePenalty   = 8
+	timezoneConflictPenalty = 30
+	maxScore                = 100
 )
 
-// Score returns a deterministic 0-100 score for a CV against a vacancy.
-func Score(cv digest.CVProfile, vac models.Vacancy, job digest.JobContext) (int, Breakdown) {
+// Score returns a deterministic 0-100 score for a CV against a vacancy,
+// incorporating preference signals for soft penalties/bonuses.
+func Score(cv digest.CVProfile, prefs digest.UserPreferences, sig PreferenceSignals, vac models.Vacancy, job digest.JobContext) (int, Breakdown) {
 	b := Breakdown{}
 
 	cvSkills := allSkillNames(cv.Candidate.Skills)
@@ -116,7 +127,45 @@ func Score(cv digest.CVProfile, vac models.Vacancy, job digest.JobContext) (int,
 		empScore = employmentWeight
 	}
 
-	score := reqScore + niceScore + seniorityScore + domainScore + workplaceScore + empScore
+	// Preferred industries bonus
+	var preferredScore int
+	b.PreferredIndustryHits = sig.PreferredIndustryHits
+	for range sig.PreferredIndustryHits {
+		preferredScore += preferredIndustryWeight
+	}
+
+	// Salary meets target bonus
+	if sig.SalaryMeetsTarget {
+		b.SalaryMeetsTarget = true
+		preferredScore += salaryTargetBonus
+	}
+
+	// Soft penalties (only if dealbreaker is false)
+	var softPenalties int
+	if sig.ExcludedIndustryHit != "" && !prefs.Industries.Dealbreaker {
+		softPenalties += excludedIndustryPenalty
+		b.SoftPenalties = append(b.SoftPenalties, "excluded industry")
+	}
+	if sig.LanguageMismatch != "" && !prefs.Languages.Dealbreaker {
+		softPenalties += languageMismatchPenalty
+		b.SoftPenalties = append(b.SoftPenalties, "language mismatch")
+	}
+	if sig.SalaryBelowAbsolute && !prefs.Salary.Dealbreaker {
+		softPenalties += salaryAbsolutePenalty
+		b.SoftPenalties = append(b.SoftPenalties, "below salary floor")
+	}
+	// Country locks are excluded before scoring. A timezone-only gap still
+	// lands here when location dealbreaker is off, and the penalty is large
+	// enough to pull a stack-perfect match under the usual delivery cutoff.
+	if sig.TimezoneConflict && !prefs.Location.Dealbreaker {
+		softPenalties += timezoneConflictPenalty
+		b.SoftPenalties = append(b.SoftPenalties, "timezone mismatch")
+	}
+
+	score := reqScore + niceScore + seniorityScore + domainScore + workplaceScore + empScore + preferredScore - softPenalties
+	if score < 0 {
+		score = 0
+	}
 	if score > maxScore {
 		score = maxScore
 	}

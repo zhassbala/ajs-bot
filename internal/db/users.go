@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -21,7 +22,7 @@ func NewUsersRepo(pool *pgxpool.Pool) *UsersRepo {
 }
 
 const userColumns = `id, telegram_id, first_name, last_name, email, phone, linkedin_url, github_url,
-	onboarding_step::text, edit_field, edit_cv_id, context_edit, created_at, updated_at`
+	onboarding_step::text, edit_field, edit_cv_id, context_edit, preferences, created_at, updated_at`
 
 func scanUser(row pgx.Row) (*models.User, error) {
 	var u models.User
@@ -29,7 +30,7 @@ func scanUser(row pgx.Row) (*models.User, error) {
 	err := row.Scan(
 		&u.ID, &u.TelegramID, &u.FirstName, &u.LastName,
 		&u.Email, &u.Phone, &u.LinkedInURL, &u.GitHubURL,
-		&step, &u.EditField, &u.EditCVID, &u.ContextEdit,
+		&step, &u.EditField, &u.EditCVID, &u.ContextEdit, &u.Preferences,
 		&u.CreatedAt, &u.UpdatedAt,
 	)
 	if err != nil {
@@ -164,5 +165,11 @@ func (r *UsersRepo) ClearEditState(ctx context.Context, id uuid.UUID) error {
 	_, err := r.pool.Exec(ctx, `
 		UPDATE users SET edit_field = '', context_edit = '', edit_cv_id = NULL, updated_at = NOW()
 		WHERE id = $1`, id)
+	return err
+}
+
+func (r *UsersRepo) SetPreferencesRaw(ctx context.Context, id uuid.UUID, raw json.RawMessage) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE users SET preferences = $2, updated_at = NOW() WHERE id = $1`, id, raw)
 	return err
 }

@@ -41,6 +41,43 @@ func (a *App) handleCallback(c tele.Context) error {
 		respondToast(c, "GitHub")
 		_ = a.Users.SetEditField(ctx, u.ID, models.EditGitHub)
 		return c.Send("Send your GitHub URL (or /cancel).", forceReply("github.com/…"))
+	case "prof_menu":
+		respondToast(c, "Profile")
+		return c.EditOrSend(formatProfile(u), profileKeyboard())
+	case "pref_menu":
+		respondToast(c, "Preferences")
+		return a.sendPreferencesMenu(c, u)
+	case "pref_languages":
+		respondToast(c, "Languages")
+		return a.startPreferenceEdit(c, u, models.EditPrefLanguages)
+	case "pref_region":
+		respondToast(c, "Region")
+		return a.startPreferenceEdit(c, u, models.EditPrefRegion)
+	case "pref_timezone":
+		respondToast(c, "Timezone")
+		return a.startPreferenceEdit(c, u, models.EditPrefTimezone)
+	case "pref_industries_preferred":
+		respondToast(c, "Preferred industries")
+		return a.startPreferenceEdit(c, u, models.EditPrefIndustriesLike)
+	case "pref_industries_excluded":
+		respondToast(c, "Excluded industries")
+		return a.startPreferenceEdit(c, u, models.EditPrefIndustriesExclude)
+	case "pref_salary":
+		respondToast(c, "Salary")
+		return a.startPreferenceEdit(c, u, models.EditPrefSalary)
+	case "pref_notes":
+		respondToast(c, "Personal preferences")
+		return a.startPreferenceEdit(c, u, models.EditPrefNotes)
+	case "pref_toggle":
+		respondToast(c, "Updated")
+		if err := a.togglePreferenceDealbreaker(ctx, u, payload); err != nil {
+			return c.EditOrSend(somethingWrong)
+		}
+		u2, _ := a.Users.GetByID(ctx, u.ID)
+		if u2 == nil {
+			return c.EditOrSend(somethingWrong)
+		}
+		return a.sendPreferencesMenu(c, u2)
 	case "contact_yes":
 		respondToast(c, "Updated")
 		id, err := uuid.Parse(payload)
