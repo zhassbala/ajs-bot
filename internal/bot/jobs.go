@@ -10,6 +10,7 @@ import (
 	"cv-extractor/internal/jobs"
 	"cv-extractor/internal/match"
 	"cv-extractor/internal/models"
+	"cv-extractor/internal/providers"
 
 	"github.com/google/uuid"
 	tele "gopkg.in/telebot.v3"
@@ -191,7 +192,15 @@ func (a *App) handleJobSkip(c tele.Context, u *models.User, matchID uuid.UUID, p
 		return c.EditOrSend(somethingWrong)
 	}
 	respondToast(c, "Skipped")
-	return a.finishSkip(c, u, page)
+
+	company := ""
+	if mv.Vacancy.Company != nil {
+		company = strings.TrimSpace(*mv.Vacancy.Company)
+	}
+	if company == "" || providers.CompanyKey(company) == "" {
+		return a.finishSkip(c, u, page)
+	}
+	return a.sendHidePrompt(c, *mv, company, page)
 }
 
 func (a *App) finishSkip(c tele.Context, u *models.User, page int) error {
@@ -200,6 +209,67 @@ func (a *App) finishSkip(c tele.Context, u *models.User, page int) error {
 	}
 	if err := c.Delete(); err == nil {
 		return nil
+	}
+	return c.Edit("Skipped.", &tele.ReplyMarkup{})
+}
+
+func (a *App) sendHidePrompt(c tele.Context, mv models.MatchWithVacancy, company string, page int) error {
+	title := "Untitled"
+	if mv.Vacancy.Title != nil && strings.TrimSpace(*mv.Vacancy.Title) != "" {
+		title = *mv.Vacancy.Title
+	}
+	text := fmt.Sprintf("Skipped <b>%s</b> at %s.\nHide all jobs from “%s”?", esc(title), esc(company), esc(company))
+	m := &tele.ReplyMarkup{}
+	sid := mv.ID.String()
+	if page >= 0 {
+		p := fmt.Sprintf("%d", page)
+		m.Inline(
+			m.Row(m.Data("Hide "+truncate(company, 28), "job_hide", sid, p)),
+			m.Row(m.Data("Done", "job_hide_done", sid, p)),
+		)
+	} else {
+		m.Inline(
+			m.Row(m.Data("Hide "+truncate(company, 28), "job_hide", sid)),
+			m.Row(m.Data("Done", "job_hide_done", sid)),
+		)
+	}
+	return c.EditOrSend(text, m)
+}
+
+func (a *App) handleJobHide(c tele.Context, u *models.User, matchID uuid.UUID, page int) error {
+	ctx := context.Background()
+	mv, err := a.ownedMatch(ctx, u.ID, matchID)
+	if err != nil {
+		return c.EditOrSend(somethingWrong)
+	}
+	if mv == nil {
+		return c.EditOrSend("Invalid job.")
+	}
+	company := ""
+	if mv.Vacancy.Company != nil {
+		company = strings.TrimSpace(*mv.Vacancy.Company)
+	}
+	key := providers.CompanyKey(company)
+	if company == "" || key == "" || a.Hidden == nil {
+		return a.finishSkip(c, u, page)
+	}
+	if err := a.Hidden.Hide(ctx, u.ID, key, company); err != nil {
+		return c.EditOrSend(somethingWrong)
+	}
+	if err := a.Matches.DismissByCompanyKey(ctx, u.ID, key); err != nil {
+		return c.EditOrSend(somethingWrong)
+	}
+	respondToast(c, "Hidden")
+	if page >= 0 {
+		return a.sendJobsList(c, u, page, true)
+	}
+	return c.Edit(fmt.Sprintf("Hidden all jobs from %s.", esc(company)), &tele.ReplyMarkup{})
+}
+
+func (a *App) handleHideDone(c tele.Context, u *models.User, page int) error {
+	respondToast(c, "OK")
+	if page >= 0 {
+		return a.sendJobsList(c, u, page, true)
 	}
 	return c.Edit("Skipped.", &tele.ReplyMarkup{})
 }

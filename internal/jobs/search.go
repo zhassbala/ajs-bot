@@ -42,6 +42,7 @@ type SearchWorker struct {
 	CVs       *db.CVsRepo
 	Vacancies *db.VacanciesRepo
 	Matches   *db.MatchesRepo
+	Hidden    *db.HiddenCompaniesRepo
 	Providers []providers.Provider
 	Enqueuer  JobEnqueuer
 	Bot       *tele.Bot
@@ -102,6 +103,16 @@ func (w *SearchWorker) Work(ctx context.Context, job *river.Job[SearchJobsArgs])
 		return nil
 	}
 
+	hidden := map[string]struct{}{}
+	if w.Hidden != nil {
+		var err error
+		hidden, err = w.Hidden.KeysByUser(ctx, userID)
+		if err != nil {
+			w.updateProgress(job.Args, "Search failed while loading hidden companies. It will retry automatically.")
+			return err
+		}
+	}
+
 	sourceCalls := len(queries) * len(w.Providers)
 	fetched := 0
 	newMatches := 0
@@ -126,7 +137,7 @@ func (w *SearchWorker) Work(ctx context.Context, job *river.Job[SearchJobsArgs])
 				continue
 			}
 			fetched += len(raw)
-			created, err := w.ingest(ctx, userID, cvs, p.Name(), raw)
+			created, err := w.ingest(ctx, userID, cvs, p.Name(), raw, hidden)
 			if err != nil {
 				w.updateProgress(job.Args, "Search failed while saving vacancies. It will retry automatically.")
 				return err
@@ -157,7 +168,7 @@ func (w *SearchWorker) Work(ctx context.Context, job *river.Job[SearchJobsArgs])
 	return nil
 }
 
-func (w *SearchWorker) ingest(ctx context.Context, userID uuid.UUID, cvs []models.CV, providerName string, raw []providers.RawVacancy) (int, error) {
+func (w *SearchWorker) ingest(ctx context.Context, userID uuid.UUID, cvs []models.CV, providerName string, raw []providers.RawVacancy, hidden map[string]struct{}) (int, error) {
 	if len(raw) == 0 {
 		return 0, nil
 	}
@@ -195,6 +206,11 @@ func (w *SearchWorker) ingest(ctx context.Context, userID uuid.UUID, cvs []model
 		vacID, ok := idMap[rv.ExternalID]
 		if !ok {
 			continue
+		}
+		if rv.Company != nil {
+			if _, skip := hidden[providers.CompanyKey(*rv.Company)]; skip {
+				continue
+			}
 		}
 		for _, cv := range cvs {
 			profile, ok := cvProfiles[cv.ID]

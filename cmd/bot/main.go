@@ -53,10 +53,15 @@ func main() {
 	cvs := db.NewCVsRepo(pool)
 	vacancies := db.NewVacanciesRepo(pool)
 	matches := db.NewMatchesRepo(pool)
+	hidden := db.NewHiddenCompaniesRepo(pool)
+	if err := vacancies.BackfillCompanyKeys(ctx); err != nil {
+		slog.Error("backfill company keys", "err", err)
+		os.Exit(1)
+	}
 	store := storage.New(cfg.DataDir)
 	enqueuer := &jobs.RiverEnqueuer{Client: riverClient}
 
-	app, err := bot.New(cfg.TelegramBotToken, users, cvs, vacancies, matches, store, enqueuer)
+	app, err := bot.New(cfg.TelegramBotToken, users, cvs, vacancies, matches, hidden, store, enqueuer)
 	if err != nil {
 		slog.Error("bot", "err", err)
 		os.Exit(1)

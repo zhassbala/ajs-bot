@@ -24,6 +24,7 @@ type App struct {
 	CVs       *db.CVsRepo
 	Vacancies *db.VacanciesRepo
 	Matches   *db.MatchesRepo
+	Hidden    *db.HiddenCompaniesRepo
 	Store     *storage.Store
 	Enqueuer  jobs.JobEnqueuer
 
@@ -31,7 +32,7 @@ type App struct {
 	cbSeen map[string]seenCallback
 }
 
-func New(token string, users *db.UsersRepo, cvs *db.CVsRepo, vacancies *db.VacanciesRepo, matches *db.MatchesRepo, store *storage.Store, enqueuer jobs.JobEnqueuer) (*App, error) {
+func New(token string, users *db.UsersRepo, cvs *db.CVsRepo, vacancies *db.VacanciesRepo, matches *db.MatchesRepo, hidden *db.HiddenCompaniesRepo, store *storage.Store, enqueuer jobs.JobEnqueuer) (*App, error) {
 	b, err := tele.NewBot(tele.Settings{
 		Token:     token,
 		Poller:    &tele.LongPoller{Timeout: 10},
@@ -46,6 +47,7 @@ func New(token string, users *db.UsersRepo, cvs *db.CVsRepo, vacancies *db.Vacan
 		CVs:       cvs,
 		Vacancies: vacancies,
 		Matches:   matches,
+		Hidden:    hidden,
 		Store:     store,
 		Enqueuer:  enqueuer,
 		cbSeen:    make(map[string]seenCallback),

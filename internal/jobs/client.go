@@ -22,6 +22,7 @@ type WorkerDeps struct {
 	CVs       *db.CVsRepo
 	Vacancies *db.VacanciesRepo
 	Matches   *db.MatchesRepo
+	Hidden    *db.HiddenCompaniesRepo
 	Store     *storage.Store
 	Bot       *tele.Bot
 	Providers []providers.Provider
@@ -63,6 +64,7 @@ func RegisterSearchWorkers(workers *river.Workers, deps WorkerDeps) *SearchWorke
 		CVs:       deps.CVs,
 		Vacancies: deps.Vacancies,
 		Matches:   deps.Matches,
+		Hidden:    deps.Hidden,
 		Providers: deps.Providers,
 		Bot:       deps.Bot,
 	}

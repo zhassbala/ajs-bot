@@ -68,6 +68,15 @@ func (a *App) handleCallback(c tele.Context) error {
 	case "pref_notes":
 		respondToast(c, "Personal preferences")
 		return a.startPreferenceEdit(c, u, models.EditPrefNotes)
+	case "pref_hidden":
+		respondToast(c, "Hidden companies")
+		return a.sendHiddenCompanies(c, u)
+	case "pref_unhide":
+		id, err := uuid.Parse(payload)
+		if err != nil {
+			return c.EditOrSend("Invalid company.")
+		}
+		return a.handleUnhideCompany(c, u, id)
 	case "pref_toggle":
 		respondToast(c, "Updated")
 		if err := a.togglePreferenceDealbreaker(ctx, u, payload); err != nil {
@@ -197,6 +206,18 @@ func (a *App) handleCallback(c tele.Context) error {
 			return c.EditOrSend("Invalid job.")
 		}
 		return a.handleJobSkip(c, u, id, page)
+	case "job_hide":
+		id, page, err := parseMatchPagePayload(payload)
+		if err != nil {
+			return c.EditOrSend("Invalid job.")
+		}
+		return a.handleJobHide(c, u, id, page)
+	case "job_hide_done":
+		_, page, err := parseMatchPagePayload(payload)
+		if err != nil {
+			return c.EditOrSend("Invalid job.")
+		}
+		return a.handleHideDone(c, u, page)
 	case "job_answers":
 		id, page, err := parseMatchPagePayload(payload)
 		if err != nil {

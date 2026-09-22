@@ -34,6 +34,7 @@ func (a *App) sendPreferencesMenu(c tele.Context, u *models.User) error {
 		m.Row(m.Data("Excluded industries", "pref_industries_excluded")),
 		m.Row(m.Data("Salary expectations", "pref_salary")),
 		m.Row(m.Data("Personal preferences", "pref_notes")),
+		m.Row(m.Data("Hidden companies", "pref_hidden")),
 		m.Row(
 			m.Data("🔗 Languages dealbreaker: OFF", "pref_toggle|languages"),
 			m.Data("🔗 Industries dealbreaker: ON", "pref_toggle|industries"),
@@ -257,4 +258,45 @@ func (a *App) togglePreferenceDealbreaker(ctx context.Context, u *models.User, c
 		return fmt.Errorf("marshal preferences: %w", err)
 	}
 	return a.Users.SetPreferencesRaw(ctx, u.ID, raw)
+}
+
+func (a *App) sendHiddenCompanies(c tele.Context, u *models.User) error {
+	if a.Hidden == nil {
+		return c.EditOrSend(somethingWrong)
+	}
+	ctx := context.Background()
+	list, err := a.Hidden.ListByUser(ctx, u.ID)
+	if err != nil {
+		return c.EditOrSend(somethingWrong)
+	}
+	var b strings.Builder
+	b.WriteString("<b>Hidden companies</b>\n")
+	if len(list) == 0 {
+		b.WriteString("\nNone. Skip a job to hide that company.")
+	} else {
+		b.WriteString("\nUnhide to show their jobs again. Skipped jobs stay skipped.")
+		for _, h := range list {
+			fmt.Fprintf(&b, "\n• %s", esc(h.Label))
+		}
+	}
+	m := &tele.ReplyMarkup{}
+	var rows []tele.Row
+	for _, h := range list {
+		rows = append(rows, m.Row(m.Data("Unhide "+truncate(h.Label, 24), "pref_unhide", h.ID.String())))
+	}
+	rows = append(rows, m.Row(m.Data("« Back", "pref_menu")))
+	m.Inline(rows...)
+	return c.EditOrSend(b.String(), m)
+}
+
+func (a *App) handleUnhideCompany(c tele.Context, u *models.User, id uuid.UUID) error {
+	if a.Hidden == nil {
+		return c.EditOrSend(somethingWrong)
+	}
+	ctx := context.Background()
+	if err := a.Hidden.Unhide(ctx, u.ID, id); err != nil {
+		return c.EditOrSend(somethingWrong)
+	}
+	respondToast(c, "Unhidden")
+	return a.sendHiddenCompanies(c, u)
 }

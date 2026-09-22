@@ -55,6 +55,11 @@ func main() {
 	cvs := db.NewCVsRepo(pool)
 	vacancies := db.NewVacanciesRepo(pool)
 	matches := db.NewMatchesRepo(pool)
+	hidden := db.NewHiddenCompaniesRepo(pool)
+	if err := vacancies.BackfillCompanyKeys(ctx); err != nil {
+		slog.Error("backfill company keys", "err", err)
+		os.Exit(1)
+	}
 	store := storage.New(cfg.DataDir)
 	workable := providers.NewWorkable()
 
@@ -74,6 +79,7 @@ func main() {
 		CVs:       cvs,
 		Vacancies: vacancies,
 		Matches:   matches,
+		Hidden:    hidden,
 		Providers: []providers.Provider{workable},
 		FormFetch: workable,
 		Bot:       tgBot,

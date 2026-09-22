@@ -23,14 +23,14 @@ func NewVacanciesRepo(pool *pgxpool.Pool) *VacanciesRepo {
 	return &VacanciesRepo{pool: pool}
 }
 
-const vacancyColumns = `id, provider, external_id, url, company, title, description,
+const vacancyColumns = `id, provider, external_id, url, company, company_key, title, description,
 	location, workplace, employment_type, posted_at, fingerprint, raw, job_context,
 	application_form, created_at`
 
 func scanVacancy(row pgx.Row) (*models.Vacancy, error) {
 	var v models.Vacancy
 	err := row.Scan(
-		&v.ID, &v.Provider, &v.ExternalID, &v.URL, &v.Company, &v.Title, &v.Description,
+		&v.ID, &v.Provider, &v.ExternalID, &v.URL, &v.Company, &v.CompanyKey, &v.Title, &v.Description,
 		&v.Location, &v.Workplace, &v.EmploymentType, &v.PostedAt, &v.Fingerprint, &v.Raw,
 		&v.JobContext, &v.ApplicationForm, &v.CreatedAt,
 	)
@@ -59,14 +59,18 @@ func (r *VacanciesRepo) UpsertBatch(ctx context.Context, provider string, vacs [
 			raw = []byte("{}")
 		}
 
+		company := ""
+		if rv.Company != nil {
+			company = *rv.Company
+		}
 		var id uuid.UUID
 		err := tx.QueryRow(ctx, `
-			INSERT INTO vacancies (provider, external_id, url, company, title, description,
+			INSERT INTO vacancies (provider, external_id, url, company, company_key, title, description,
 				location, workplace, employment_type, posted_at, fingerprint, raw)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 			ON CONFLICT (provider, external_id) DO NOTHING
 			RETURNING id`,
-			provider, rv.ExternalID, rv.URL, rv.Company, rv.Title, rv.Description,
+			provider, rv.ExternalID, rv.URL, rv.Company, providers.CompanyKey(company), rv.Title, rv.Description,
 			rv.Location, rv.Workplace, rv.EmploymentType, rv.PostedAt, rv.Fingerprint, raw,
 		).Scan(&id)
 		if err != nil {
@@ -171,4 +175,52 @@ func (r *VacanciesRepo) ListByProviderExternalIDs(ctx context.Context, provider 
 		out[strings.TrimSpace(ext)] = id
 	}
 	return out, rows.Err()
+}
+
+// BackfillCompanyKeys sets company_key on vacancies inserted before the column
+// existed. Empty companies are stored as an empty key so they are not selected again.
+func (r *VacanciesRepo) BackfillCompanyKeys(ctx context.Context) error {
+	for {
+		rows, err := r.pool.Query(ctx, `
+			SELECT id, company FROM vacancies
+			WHERE company_key IS NULL
+			LIMIT 200`)
+		if err != nil {
+			return fmt.Errorf("backfill company keys: %w", err)
+		}
+
+		type pending struct {
+			id      uuid.UUID
+			company *string
+		}
+		var batch []pending
+		for rows.Next() {
+			var item pending
+			if err := rows.Scan(&item.id, &item.company); err != nil {
+				rows.Close()
+				return fmt.Errorf("scan company key backfill: %w", err)
+			}
+			batch = append(batch, item)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("backfill company keys: %w", err)
+		}
+		rows.Close()
+		if len(batch) == 0 {
+			return nil
+		}
+
+		for _, item := range batch {
+			company := ""
+			if item.company != nil {
+				company = *item.company
+			}
+			if _, err := r.pool.Exec(ctx, `
+				UPDATE vacancies SET company_key = $2
+				WHERE id = $1 AND company_key IS NULL`, item.id, providers.CompanyKey(company)); err != nil {
+				return fmt.Errorf("backfill company key: %w", err)
+			}
+		}
+	}
 }

@@ -25,13 +25,20 @@ func NewMatchesRepo(pool *pgxpool.Pool) *MatchesRepo {
 const matchColumns = `m.id, m.cv_id, m.vacancy_id, m.score, m.score_breakdown, m.form_answers, m.status, m.created_at`
 
 // vacancyColumnsV mirrors vacancyColumns but qualified with the "v" alias for JOIN queries.
-const vacancyColumnsV = `v.id, v.provider, v.external_id, v.url, v.company, v.title, v.description,
+const vacancyColumnsV = `v.id, v.provider, v.external_id, v.url, v.company, v.company_key, v.title, v.description,
 	v.location, v.workplace, v.employment_type, v.posted_at, v.fingerprint, v.raw, v.job_context,
 	v.application_form, v.created_at`
 
 // clusterKeyExpr groups regional copies of the same role. A missing fingerprint
 // stays its own group so untitled rows are not collapsed together.
 const clusterKeyExpr = `COALESCE(NULLIF(v.fingerprint, ''), v.id::text)`
+
+const notHiddenCompanySQL = `NOT EXISTS (
+	SELECT 1 FROM hidden_companies h
+	WHERE h.user_id = c.user_id
+	  AND v.company_key <> ''
+	  AND h.company_key = v.company_key
+)`
 
 const matchVacancyColumns = matchColumns + `, ` + vacancyColumnsV
 
@@ -57,7 +64,7 @@ func scanMatchWithVacancy(row pgx.Row) (*models.MatchWithVacancy, error) {
 	err := row.Scan(
 		&mv.ID, &mv.CVID, &mv.VacancyID, &score, &mv.ScoreBreakdown, &mv.FormAnswers, &status, &mv.CreatedAt,
 		&mv.Vacancy.ID, &mv.Vacancy.Provider, &mv.Vacancy.ExternalID, &mv.Vacancy.URL, &mv.Vacancy.Company,
-		&mv.Vacancy.Title, &mv.Vacancy.Description, &mv.Vacancy.Location, &mv.Vacancy.Workplace,
+		&mv.Vacancy.CompanyKey, &mv.Vacancy.Title, &mv.Vacancy.Description, &mv.Vacancy.Location, &mv.Vacancy.Workplace,
 		&mv.Vacancy.EmploymentType, &mv.Vacancy.PostedAt, &mv.Vacancy.Fingerprint, &mv.Vacancy.Raw,
 		&mv.Vacancy.JobContext, &mv.Vacancy.ApplicationForm, &mv.Vacancy.CreatedAt,
 	)
@@ -147,6 +154,7 @@ func (r *MatchesRepo) CountBrowsableClusters(ctx context.Context, userID uuid.UU
 			JOIN cvs c ON c.id = m.cv_id
 			WHERE c.user_id = $1
 			  AND m.status IN ('scored', 'sent', 'saved')
+			  AND `+notHiddenCompanySQL+`
 			GROUP BY 1
 		) groups`, userID).Scan(&count)
 	if err != nil {
@@ -167,6 +175,7 @@ func (r *MatchesRepo) ListBrowsableClusterKeys(ctx context.Context, userID uuid.
 		JOIN cvs c ON c.id = m.cv_id
 		WHERE c.user_id = $1
 		  AND m.status IN ('scored', 'sent', 'saved')
+		  AND `+notHiddenCompanySQL+`
 		GROUP BY 1
 		ORDER BY MAX(m.score) DESC NULLS LAST, MAX(m.created_at) DESC
 		LIMIT $2 OFFSET $3`, userID, limit, offset)
@@ -190,6 +199,7 @@ func (r *MatchesRepo) ListDeliveryClusterKeys(ctx context.Context, userID uuid.U
 		WHERE c.user_id = $1
 		  AND m.status = 'scored'
 		  AND m.score >= $2
+		  AND `+notHiddenCompanySQL+`
 		GROUP BY 1
 		ORDER BY MAX(m.score) DESC NULLS LAST, MAX(m.created_at) DESC
 		LIMIT $3`, userID, minScore, limit)
@@ -213,6 +223,7 @@ func (r *MatchesRepo) ListClusterMatches(ctx context.Context, userID uuid.UUID, 
 		WHERE c.user_id = $1
 		  AND `+clusterKeyExpr+` = ANY($2)
 		  AND m.status = ANY($3)
+		  AND `+notHiddenCompanySQL+`
 		ORDER BY m.score DESC NULLS LAST, m.created_at DESC`, userID, keys, statuses)
 	if err != nil {
 		return nil, fmt.Errorf("list cluster matches: %w", err)
@@ -247,6 +258,26 @@ func (r *MatchesRepo) SetClusterStatus(ctx context.Context, userID uuid.UUID, gr
 		userID, groupKey, string(status), from)
 	if err != nil {
 		return fmt.Errorf("set cluster status: %w", err)
+	}
+	return nil
+}
+
+// DismissByCompanyKey dismisses open matches from a company. Saved matches stay saved.
+func (r *MatchesRepo) DismissByCompanyKey(ctx context.Context, userID uuid.UUID, companyKey string) error {
+	if strings.TrimSpace(companyKey) == "" {
+		return nil
+	}
+	_, err := r.pool.Exec(ctx, `
+		UPDATE matches m
+		SET status = 'dismissed'
+		FROM vacancies v, cvs c
+		WHERE m.vacancy_id = v.id
+		  AND m.cv_id = c.id
+		  AND c.user_id = $1
+		  AND v.company_key = $2
+		  AND m.status IN ('new', 'scored', 'sent')`, userID, companyKey)
+	if err != nil {
+		return fmt.Errorf("dismiss by company: %w", err)
 	}
 	return nil
 }

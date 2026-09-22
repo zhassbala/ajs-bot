@@ -226,9 +226,15 @@ func (w *Workable) FetchForm(ctx context.Context, externalID string) (json.RawMe
 	return json.RawMessage(body), nil
 }
 
+// CompanyKey is the normalized company name used for hide-company matching.
+// It is the same normalization as the company half of a vacancy fingerprint.
+func CompanyKey(company string) string {
+	return normalizeFingerprint(company)
+}
+
 // fingerprintVacancy returns a normalized sha256 of company + title.
 func fingerprintVacancy(company, title string) string {
-	key := normalizeFingerprint(company) + "|" + normalizeFingerprint(title)
+	key := CompanyKey(company) + "|" + normalizeFingerprint(title)
 	h := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(h[:])
 }
@@ -256,19 +262,19 @@ type workableSearchResponse struct {
 }
 
 type workableJob struct {
-	ID                  string             `json:"id"`
-	URL                 string             `json:"url"`
-	Title               string             `json:"title"`
-	State               *string            `json:"state"`
-	Description         string             `json:"description"`
-	RequirementsSection string             `json:"requirementsSection"`
-	BenefitsSection     string             `json:"benefitsSection"`
-	Company             *workableCompany   `json:"company"`
-	Location            *workableLocation  `json:"location"`
-	Locations           []string           `json:"locations"`
-	Workplace           *string            `json:"workplace"`
-	EmploymentType      *string            `json:"employmentType"`
-	Created             string             `json:"created"`
+	ID                  string            `json:"id"`
+	URL                 string            `json:"url"`
+	Title               string            `json:"title"`
+	State               *string           `json:"state"`
+	Description         string            `json:"description"`
+	RequirementsSection string            `json:"requirementsSection"`
+	BenefitsSection     string            `json:"benefitsSection"`
+	Company             *workableCompany  `json:"company"`
+	Location            *workableLocation `json:"location"`
+	Locations           []string          `json:"locations"`
+	Workplace           *string           `json:"workplace"`
+	EmploymentType      *string           `json:"employmentType"`
+	Created             string            `json:"created"`
 }
 
 type workableCompany struct {

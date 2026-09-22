@@ -119,6 +119,7 @@ type Vacancy struct {
 	ExternalID      string          `json:"external_id"`
 	URL             *string         `json:"url,omitempty"`
 	Company         *string         `json:"company,omitempty"`
+	CompanyKey      *string         `json:"company_key,omitempty"`
 	Title           *string         `json:"title,omitempty"`
 	Description     *string         `json:"description,omitempty"`
 	Location        *string         `json:"location,omitempty"`
