@@ -198,11 +198,11 @@ func (a *App) handleCallback(c tele.Context) error {
 		}
 		return a.handleJobSkip(c, u, id, page)
 	case "job_answers":
-		id, _, err := parseMatchPagePayload(payload)
+		id, page, err := parseMatchPagePayload(payload)
 		if err != nil {
 			return c.EditOrSend("Invalid job.")
 		}
-		return a.handleJobAnswers(c, u, id)
+		return a.handleJobAnswers(c, u, id, page)
 	}
 	_ = c.Respond()
 	return nil

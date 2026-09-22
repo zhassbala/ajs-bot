@@ -12,7 +12,7 @@ import (
 type JobEnqueuer interface {
 	EnqueueDigestCV(ctx context.Context, tx pgx.Tx, cvID uuid.UUID) error
 	EnqueueSearchJobs(ctx context.Context, userID uuid.UUID, opts *SearchJobsArgs) error
-	EnqueuePrepareAnswers(ctx context.Context, matchID uuid.UUID) error
+	EnqueuePrepareAnswers(ctx context.Context, matchID uuid.UUID, opts *PrepareAnswersOpts) error
 	EnqueueDeliverDigest(ctx context.Context, userID uuid.UUID, opts *DeliverArgs) error
 	EnqueueExtractVacancyBatch(ctx context.Context, vacancyIDs []uuid.UUID) error
 }
@@ -42,8 +42,13 @@ func (e *RiverEnqueuer) EnqueueSearchJobs(ctx context.Context, userID uuid.UUID,
 	return err
 }
 
-func (e *RiverEnqueuer) EnqueuePrepareAnswers(ctx context.Context, matchID uuid.UUID) error {
-	args := PrepareAnswersArgs{MatchID: matchID.String()}
+func (e *RiverEnqueuer) EnqueuePrepareAnswers(ctx context.Context, matchID uuid.UUID, opts *PrepareAnswersOpts) error {
+	args := PrepareAnswersArgs{MatchID: matchID.String(), Page: -1}
+	if opts != nil {
+		args.ChatID = opts.ChatID
+		args.MessageID = opts.MessageID
+		args.Page = opts.Page
+	}
 	_, err := e.Client.Insert(ctx, args, &river.InsertOpts{Queue: QueueScoring})
 	return err
 }

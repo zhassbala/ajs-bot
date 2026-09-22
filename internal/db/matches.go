@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"cv-extractor/internal/models"
 
@@ -27,6 +28,10 @@ const matchColumns = `m.id, m.cv_id, m.vacancy_id, m.score, m.score_breakdown, m
 const vacancyColumnsV = `v.id, v.provider, v.external_id, v.url, v.company, v.title, v.description,
 	v.location, v.workplace, v.employment_type, v.posted_at, v.fingerprint, v.raw, v.job_context,
 	v.application_form, v.created_at`
+
+// clusterKeyExpr groups regional copies of the same role. A missing fingerprint
+// stays its own group so untitled rows are not collapsed together.
+const clusterKeyExpr = `COALESCE(NULLIF(v.fingerprint, ''), v.id::text)`
 
 const matchVacancyColumns = matchColumns + `, ` + vacancyColumnsV
 
@@ -131,21 +136,86 @@ func (r *MatchesRepo) SetFormAnswers(ctx context.Context, id uuid.UUID, answers 
 	return nil
 }
 
-// ListForDelivery returns scored, unsent matches for a user above the minimum score, newest first.
-func (r *MatchesRepo) ListForDelivery(ctx context.Context, userID uuid.UUID, minScore int, limit int) ([]models.MatchWithVacancy, error) {
+// CountBrowsableClusters returns how many distinct roles the user can browse.
+func (r *MatchesRepo) CountBrowsableClusters(ctx context.Context, userID uuid.UUID) (int, error) {
+	var count int
+	err := r.pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM (
+			SELECT `+clusterKeyExpr+` AS grp
+			FROM matches m
+			JOIN vacancies v ON v.id = m.vacancy_id
+			JOIN cvs c ON c.id = m.cv_id
+			WHERE c.user_id = $1
+			  AND m.status IN ('scored', 'sent', 'saved')
+			GROUP BY 1
+		) groups`, userID).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("count browsable clusters: %w", err)
+	}
+	return count, nil
+}
+
+// ListBrowsableClusterKeys pages distinct role fingerprints, best score first.
+func (r *MatchesRepo) ListBrowsableClusterKeys(ctx context.Context, userID uuid.UUID, offset, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT `+clusterKeyExpr+` AS grp
+		FROM matches m
+		JOIN vacancies v ON v.id = m.vacancy_id
+		JOIN cvs c ON c.id = m.cv_id
+		WHERE c.user_id = $1
+		  AND m.status IN ('scored', 'sent', 'saved')
+		GROUP BY 1
+		ORDER BY MAX(m.score) DESC NULLS LAST, MAX(m.created_at) DESC
+		LIMIT $2 OFFSET $3`, userID, limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("list browsable cluster keys: %w", err)
+	}
+	defer rows.Close()
+	return scanClusterKeys(rows)
+}
+
+// ListDeliveryClusterKeys returns the top distinct unsent roles above minScore.
+func (r *MatchesRepo) ListDeliveryClusterKeys(ctx context.Context, userID uuid.UUID, minScore, limit int) ([]string, error) {
 	if limit <= 0 {
 		limit = 7
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT `+clusterKeyExpr+` AS grp
+		FROM matches m
+		JOIN vacancies v ON v.id = m.vacancy_id
+		JOIN cvs c ON c.id = m.cv_id
+		WHERE c.user_id = $1
+		  AND m.status = 'scored'
+		  AND m.score >= $2
+		GROUP BY 1
+		ORDER BY MAX(m.score) DESC NULLS LAST, MAX(m.created_at) DESC
+		LIMIT $3`, userID, minScore, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list delivery cluster keys: %w", err)
+	}
+	defer rows.Close()
+	return scanClusterKeys(rows)
+}
+
+// ListClusterMatches loads every match in the given role groups for a user.
+func (r *MatchesRepo) ListClusterMatches(ctx context.Context, userID uuid.UUID, keys, statuses []string) ([]models.MatchWithVacancy, error) {
+	if len(keys) == 0 || len(statuses) == 0 {
+		return nil, nil
 	}
 	rows, err := r.pool.Query(ctx, `
 		SELECT `+matchVacancyColumns+`
 		FROM matches m
 		JOIN vacancies v ON v.id = m.vacancy_id
 		JOIN cvs c ON c.id = m.cv_id
-		WHERE c.user_id = $1 AND m.status = 'scored' AND m.score >= $2
-		ORDER BY m.score DESC, m.created_at DESC
-		LIMIT $3`, userID, minScore, limit)
+		WHERE c.user_id = $1
+		  AND `+clusterKeyExpr+` = ANY($2)
+		  AND m.status = ANY($3)
+		ORDER BY m.score DESC NULLS LAST, m.created_at DESC`, userID, keys, statuses)
 	if err != nil {
-		return nil, fmt.Errorf("list for delivery: %w", err)
+		return nil, fmt.Errorf("list cluster matches: %w", err)
 	}
 	defer rows.Close()
 
@@ -160,47 +230,39 @@ func (r *MatchesRepo) ListForDelivery(ctx context.Context, userID uuid.UUID, min
 	return out, rows.Err()
 }
 
-// CountBrowsableByUser returns the number of non-dismissed scored matches.
-func (r *MatchesRepo) CountBrowsableByUser(ctx context.Context, userID uuid.UUID) (int, error) {
-	var count int
-	err := r.pool.QueryRow(ctx, `
-		SELECT COUNT(*)
-		FROM matches m
-		JOIN cvs c ON c.id = m.cv_id
-		WHERE c.user_id = $1 AND m.status IN ('scored', 'sent', 'saved')`,
-		userID,
-	).Scan(&count)
-	if err != nil {
-		return 0, fmt.Errorf("count browsable matches: %w", err)
+// SetClusterStatus updates every match in a role group whose status is in from.
+func (r *MatchesRepo) SetClusterStatus(ctx context.Context, userID uuid.UUID, groupKey string, status models.MatchStatus, from []string) error {
+	if strings.TrimSpace(groupKey) == "" || len(from) == 0 {
+		return nil
 	}
-	return count, nil
+	_, err := r.pool.Exec(ctx, `
+		UPDATE matches m
+		SET status = $3
+		FROM vacancies v, cvs c
+		WHERE m.vacancy_id = v.id
+		  AND m.cv_id = c.id
+		  AND c.user_id = $1
+		  AND `+clusterKeyExpr+` = $2
+		  AND m.status = ANY($4)`,
+		userID, groupKey, string(status), from)
+	if err != nil {
+		return fmt.Errorf("set cluster status: %w", err)
+	}
+	return nil
 }
 
-// ListScoredByUser returns non-dismissed scored matches for a user with pagination.
-func (r *MatchesRepo) ListScoredByUser(ctx context.Context, userID uuid.UUID, offset, limit int) ([]models.MatchWithVacancy, error) {
-	if limit <= 0 {
-		limit = 10
-	}
-	rows, err := r.pool.Query(ctx, `
-		SELECT `+matchVacancyColumns+`
-		FROM matches m
-		JOIN vacancies v ON v.id = m.vacancy_id
-		JOIN cvs c ON c.id = m.cv_id
-		WHERE c.user_id = $1 AND m.status IN ('scored', 'sent', 'saved')
-		ORDER BY m.score DESC, m.created_at DESC
-		LIMIT $2 OFFSET $3`, userID, limit, offset)
-	if err != nil {
-		return nil, fmt.Errorf("list scored by user: %w", err)
-	}
-	defer rows.Close()
-
-	var out []models.MatchWithVacancy
+func scanClusterKeys(rows interface {
+	Next() bool
+	Scan(dest ...any) error
+	Err() error
+}) ([]string, error) {
+	var out []string
 	for rows.Next() {
-		mv, err := scanMatchWithVacancy(rows)
-		if err != nil {
-			return nil, err
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, fmt.Errorf("scan cluster key: %w", err)
 		}
-		out = append(out, *mv)
+		out = append(out, key)
 	}
 	return out, rows.Err()
 }

@@ -61,7 +61,7 @@ func (a *App) handleJobs(c tele.Context) error {
 
 func (a *App) sendJobsList(c tele.Context, u *models.User, page int, edit bool) error {
 	ctx := context.Background()
-	total, err := a.Matches.CountBrowsableByUser(ctx, u.ID)
+	total, err := a.Matches.CountBrowsableClusters(ctx, u.ID)
 	if err != nil {
 		return c.Send(somethingWrong)
 	}
@@ -81,16 +81,22 @@ func (a *App) sendJobsList(c tele.Context, u *models.User, page int, edit bool) 
 		page = totalPages - 1
 	}
 	offset := page * jobsPageSize
-	items, err := a.Matches.ListScoredByUser(ctx, u.ID, offset, jobsPageSize)
+	keys, err := a.Matches.ListBrowsableClusterKeys(ctx, u.ID, offset, jobsPageSize)
 	if err != nil {
 		return c.Send(somethingWrong)
 	}
+	siblings, err := a.Matches.ListClusterMatches(ctx, u.ID, keys, match.BrowsableStatuses())
+	if err != nil {
+		return c.Send(somethingWrong)
+	}
+	items := match.AssembleClusters(keys, siblings, match.RegionFromPreferences(u.Preferences))
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "<b>Matched jobs</b>\nPage %d/%d · %d jobs\n\n", page+1, totalPages, total)
 	m := &tele.ReplyMarkup{}
 	var rows []tele.Row
-	for i, mv := range items {
+	for i, cl := range items {
+		mv := cl.Primary
 		title := "Untitled"
 		if mv.Vacancy.Title != nil {
 			title = *mv.Vacancy.Title
@@ -140,7 +146,7 @@ func (a *App) sendJobMenu(c tele.Context, u *models.User, matchID uuid.UUID, pag
 		return a.sendJobsList(c, u, max(page, 0), true)
 	}
 
-	text := formatJobCard(*mv)
+	text := formatJobCard(*mv, a.clusterExtra(ctx, u.ID, *mv))
 	m := &tele.ReplyMarkup{}
 	sid := mv.ID.String()
 	urlBtn := m.URL("Apply ↗", safeJobURL(mv.Vacancy.URL))
@@ -158,7 +164,14 @@ func (a *App) sendJobMenu(c tele.Context, u *models.User, matchID uuid.UUID, pag
 
 func (a *App) handleJobSave(c tele.Context, u *models.User, matchID uuid.UUID, page int) error {
 	ctx := context.Background()
-	if err := a.Matches.SetStatus(ctx, matchID, models.MatchStatusSaved); err != nil {
+	mv, err := a.ownedMatch(ctx, u.ID, matchID)
+	if err != nil {
+		return c.EditOrSend(somethingWrong)
+	}
+	if mv == nil {
+		return c.EditOrSend("Invalid job.")
+	}
+	if err := a.Matches.SetClusterStatus(ctx, u.ID, match.GroupKey(mv.Vacancy), models.MatchStatusSaved, match.BrowsableStatuses()); err != nil {
 		return c.EditOrSend(somethingWrong)
 	}
 	respondToast(c, "Saved")
@@ -167,32 +180,74 @@ func (a *App) handleJobSave(c tele.Context, u *models.User, matchID uuid.UUID, p
 
 func (a *App) handleJobSkip(c tele.Context, u *models.User, matchID uuid.UUID, page int) error {
 	ctx := context.Background()
-	if err := a.Matches.SetStatus(ctx, matchID, models.MatchStatusDismissed); err != nil {
+	mv, err := a.ownedMatch(ctx, u.ID, matchID)
+	if err != nil {
+		return c.EditOrSend(somethingWrong)
+	}
+	if mv == nil {
+		return c.EditOrSend("Invalid job.")
+	}
+	if err := a.Matches.SetClusterStatus(ctx, u.ID, match.GroupKey(mv.Vacancy), models.MatchStatusDismissed, match.BrowsableStatuses()); err != nil {
 		return c.EditOrSend(somethingWrong)
 	}
 	respondToast(c, "Skipped")
+	return a.finishSkip(c, u, page)
+}
+
+func (a *App) finishSkip(c tele.Context, u *models.User, page int) error {
 	if page >= 0 {
 		return a.sendJobsList(c, u, page, true)
 	}
 	if err := c.Delete(); err == nil {
 		return nil
 	}
-
-	// Deletion may fail for stale messages; keep the fallback compact and
-	// remove the old action buttons instead of replacing it with the jobs list.
 	return c.Edit("Skipped.", &tele.ReplyMarkup{})
 }
 
-func (a *App) handleJobAnswers(c tele.Context, u *models.User, matchID uuid.UUID) error {
+func (a *App) handleJobAnswers(c tele.Context, u *models.User, matchID uuid.UUID, page int) error {
 	ctx := context.Background()
-	if err := a.Enqueuer.EnqueuePrepareAnswers(ctx, matchID); err != nil {
+	opts := &jobs.PrepareAnswersOpts{
+		ChatID: u.TelegramID,
+		Page:   page,
+	}
+	if msg := c.Message(); msg != nil {
+		opts.MessageID = msg.ID
+		if msg.Chat != nil && msg.Chat.ID != 0 {
+			opts.ChatID = msg.Chat.ID
+		}
+	}
+	if err := a.Enqueuer.EnqueuePrepareAnswers(ctx, matchID, opts); err != nil {
 		return c.EditOrSend(somethingWrong)
 	}
 	respondToast(c, "Preparing answers")
 	return c.EditOrSend("⏳ Preparing answers…")
 }
 
-func formatJobCard(mv models.MatchWithVacancy) string {
+func (a *App) ownedMatch(ctx context.Context, userID, matchID uuid.UUID) (*models.MatchWithVacancy, error) {
+	mv, err := a.Matches.GetByIDWithVacancy(ctx, matchID)
+	if err != nil || mv == nil {
+		return nil, err
+	}
+	cv, err := a.CVs.GetByID(ctx, mv.CVID)
+	if err != nil || cv == nil || cv.UserID != userID {
+		return nil, err
+	}
+	return mv, nil
+}
+
+func (a *App) clusterExtra(ctx context.Context, userID uuid.UUID, mv models.MatchWithVacancy) int {
+	siblings, err := a.Matches.ListClusterMatches(ctx, userID, []string{match.GroupKey(mv.Vacancy)}, match.BrowsableStatuses())
+	if err != nil || len(siblings) == 0 {
+		return 0
+	}
+	extra := len(siblings) - 1
+	if extra < 0 {
+		return 0
+	}
+	return extra
+}
+
+func formatJobCard(mv models.MatchWithVacancy, extra int) string {
 	var b strings.Builder
 	title := "Untitled"
 	if mv.Vacancy.Title != nil && *mv.Vacancy.Title != "" {
@@ -206,8 +261,12 @@ func formatJobCard(mv models.MatchWithVacancy) string {
 	if mv.Score != nil {
 		fmt.Fprintf(&b, "Score: <b>%d</b>/100\n", *mv.Score)
 	}
-	if mv.Vacancy.Location != nil && *mv.Vacancy.Location != "" {
-		fmt.Fprintf(&b, "📍 %s\n", esc(*mv.Vacancy.Location))
+	loc := ""
+	if mv.Vacancy.Location != nil {
+		loc = *mv.Vacancy.Location
+	}
+	if label := match.LocationLabel(loc, extra); label != "" {
+		fmt.Fprintf(&b, "📍 %s\n", esc(label))
 	}
 	if mv.Vacancy.Workplace != nil && *mv.Vacancy.Workplace != "" {
 		fmt.Fprintf(&b, "🏠 %s", esc(*mv.Vacancy.Workplace))
