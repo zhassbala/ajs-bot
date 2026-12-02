@@ -43,6 +43,7 @@ go run ./cmd/admin match-eval report --days 30
 go run ./cmd/admin match-eval report --days 30 --format csv
 go run ./cmd/admin match-eval label <pair-id> fit
 go run ./cmd/admin match-eval calibrate
+go run ./cmd/admin spend --days 30
 ```
 
 The report counts source observations once per search and unique listings across the report period. A listing counts as additional for a source if no other source returned its canonical URL during that period. **Save** measures interest via distinct saved roles, and **Skip** is reported separately from manual fit labels. The cost columns show known OpenAI amounts and the number of attempts with unknown cost or usage. The stored GPT-6 Luna rate uses OpenAI's standard text pricing verified on 2026-12-02. [OpenAI model pricing](https://developers.openai.com/api/docs/models/gpt-6-luna#pricing)

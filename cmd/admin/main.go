@@ -56,6 +56,10 @@ func main() {
 		if err := runMatchEval(ctx, store, args, os.Stdout); err != nil {
 			fatal(err)
 		}
+	case "spend":
+		if err := runSpend(ctx, store, args, os.Stdout); err != nil {
+			fatal(err)
+		}
 	case "requeue":
 		runRequeue(ctx, pool, store, args)
 	default:
@@ -86,6 +90,8 @@ Commands:
                          Annotate a shadow pair
   match-eval calibrate [--input path]
                          Compare outcomes on labeled synthetic fixtures
+  spend [--days 30] [--format text|csv]
+                         OpenAI token and cost totals by Asia/Almaty day
   requeue <cv-uuid>      Reset CV to pending and enqueue a new digest job
 
 Examples:

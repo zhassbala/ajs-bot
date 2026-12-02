@@ -79,9 +79,10 @@ func callAI[T any](ctx context.Context, service *AIService, call db.LLMCall, inv
 	}
 	slog.Info("OpenAI attempt finished", "call_id", id, "operation", call.Operation, "model", call.Model,
 		"run_id", call.RunID, "pair_id", call.PairID, "source", call.Source, "outcome", result.Outcome,
-		"latency_ms", result.LatencyMS, "usage_reported", usage.Reported, "input_tokens", result.InputTokens,
-		"cached_input_tokens", result.CachedInputTokens, "output_tokens", result.OutputTokens,
-		"reasoning_output_tokens", result.ReasoningOutputTokens, "cost_usd", result.CostUSD)
+		"latency_ms", result.LatencyMS, "usage_reported", usage.Reported, "input_tokens", loggedInt(result.InputTokens),
+		"cached_input_tokens", loggedInt(result.CachedInputTokens), "output_tokens", loggedInt(result.OutputTokens),
+		"reasoning_output_tokens", loggedInt(result.ReasoningOutputTokens), "total_tokens", loggedInt(result.TotalTokens),
+		"cost_usd", loggedCost(result.CostUSD))
 
 	return value, callErr
 }
@@ -98,6 +99,20 @@ func openAICost(model string, input, cached, output int64) *float64 {
 	}
 	cost := (float64(input-cached)*inputRate + float64(cached)*cachedRate + float64(output)*outputRate) / 1_000_000
 	return &cost
+}
+
+func loggedInt(value *int64) any {
+	if value == nil {
+		return nil
+	}
+	return *value
+}
+
+func loggedCost(value *float64) any {
+	if value == nil {
+		return nil
+	}
+	return *value
 }
 
 func aiRetryAt(err error) time.Time {
