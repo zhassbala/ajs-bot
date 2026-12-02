@@ -52,32 +52,37 @@ func (w *Workable) Search(ctx context.Context, q SearchQuery) ([]RawVacancy, err
 	for page := 0; page < workableMaxPages; page++ {
 		u, err := w.buildSearchURL(q, pageToken)
 		if err != nil {
-			return nil, fmt.Errorf("build search url: %w", err)
+			return all, fmt.Errorf("build search url: %w", err)
 		}
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 		if err != nil {
-			return nil, err
+			return all, err
 		}
 		req.Header.Set("User-Agent", workableUserAgent)
 		req.Header.Set("Accept", "application/json")
 
 		resp, err := w.client.Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("workable search request: %w", err)
+			return all, fmt.Errorf("workable search request: %w", err)
 		}
-		body, err := io.ReadAll(resp.Body)
+		const maxSearchPage = 4 << 20
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxSearchPage+1))
 		resp.Body.Close()
 		if err != nil {
-			return nil, fmt.Errorf("workable search body: %w", err)
+			return all, fmt.Errorf("workable search body: %w", err)
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("workable search status %d: %s", resp.StatusCode, string(body))
+			return all, fmt.Errorf("workable search status %d", resp.StatusCode)
+		}
+
+		if len(body) > maxSearchPage {
+			return all, fmt.Errorf("Workable search response exceeds the page limit")
 		}
 
 		var parsed workableSearchResponse
 		if err := json.Unmarshal(body, &parsed); err != nil {
-			return nil, fmt.Errorf("workable search decode: %w", err)
+			return all, fmt.Errorf("workable search decode: %w", err)
 		}
 
 		for _, j := range parsed.Jobs {
@@ -98,7 +103,14 @@ func (w *Workable) Search(ctx context.Context, q SearchQuery) ([]RawVacancy, err
 		pageToken = *parsed.NextPageToken
 
 		if page+1 < workableMaxPages && w.jitter > 0 {
-			time.Sleep(w.jitter + time.Duration(rand.Int63n(int64(w.jitter))))
+			delay := w.jitter + time.Duration(rand.Int63n(int64(w.jitter)))
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return all, ctx.Err()
+			case <-timer.C:
+			}
 		}
 	}
 
@@ -215,13 +227,20 @@ func (w *Workable) FetchForm(ctx context.Context, externalID string) (json.RawMe
 	if err != nil {
 		return nil, fmt.Errorf("workable form request: %w", err)
 	}
-	body, err := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if err != nil {
-		return nil, fmt.Errorf("workable form body: %w", err)
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, ErrFormNotFound
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("workable form status %d: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("workable form status %d", resp.StatusCode)
+	}
+	const maxFormSize = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxFormSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("workable form read: %w", err)
+	}
+	if len(body) > maxFormSize || !json.Valid(body) {
+		return nil, fmt.Errorf("invalid Workable form response")
 	}
 	return json.RawMessage(body), nil
 }

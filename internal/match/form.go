@@ -27,56 +27,62 @@ const (
 	TriageSkip          TriageKind = "skip"
 	TriageDeterministic TriageKind = "deterministic"
 	TriageLLM           TriageKind = "llm"
+	TriageManual        TriageKind = "manual"
 )
 
-// Standard personal field IDs that are filled by the auto-applier or user profile.
-var standardPersonalIDs = map[string]struct{}{
-	"firstname": {},
-	"lastname":  {},
-	"email":     {},
-	"phone":     {},
-	"resume":    {},
+type FormContact struct {
+	FirstName string
+	LastName  string
+	Email     string
+	Phone     string
+	LinkedIn  string
+	GitHub    string
 }
 
-// TriageFormFields classifies form fields for answer generation.
-// TriageFormFields classifies form fields for answer generation.
-// contactLinkedIn and contactGitHub are optional pre-filled values from the user profile.
+// TriageFormFields retains the contact-link contract for existing callers.
 func TriageFormFields(fields []forms.Field, contactLinkedIn, contactGitHub string) []TriageResult {
-	var out []TriageResult
+	return TriageFormFieldsWithContact(fields, FormContact{LinkedIn: contactLinkedIn, GitHub: contactGitHub})
+}
+
+func TriageFormFieldsWithContact(fields []forms.Field, contact FormContact) []TriageResult {
+	out := make([]TriageResult, 0, len(fields))
 	for _, f := range fields {
-		out = append(out, triageField(f, contactLinkedIn, contactGitHub))
+		out = append(out, triageField(f, contact))
 	}
 	return out
 }
 
-func triageField(f forms.Field, contactLinkedIn, contactGitHub string) TriageResult {
-	ft := strings.ToLower(strings.TrimSpace(f.Type))
-	fid := strings.ToLower(strings.TrimSpace(f.ID))
-
-	// Skip file fields and standard personal fields.
-	if ft == "file" {
-		return TriageResult{Field: f, Kind: TriageSkip}
-	}
-	if _, ok := standardPersonalIDs[fid]; ok {
-		return TriageResult{Field: f, Kind: TriageSkip}
-	}
-	if ft == "email" || ft == "phone" {
+func triageField(f forms.Field, contact FormContact) TriageResult {
+	kind := strings.ToLower(strings.TrimSpace(f.Type))
+	id := strings.ToLower(strings.TrimSpace(f.ID))
+	label := strings.ToLower(strings.TrimSpace(f.Label))
+	if kind == "file" || id == "resume" {
 		return TriageResult{Field: f, Kind: TriageSkip}
 	}
 
-	// Deterministic fills for LinkedIn / GitHub URL questions.
-	label := strings.ToLower(f.Label)
-	if ft == "text" || ft == "paragraph" {
-		if strings.Contains(label, "linkedin") && strings.TrimSpace(contactLinkedIn) != "" {
-			return TriageResult{Field: f, Kind: TriageDeterministic, Deterministic: contactLinkedIn}
-		}
-		if strings.Contains(label, "github") && strings.TrimSpace(contactGitHub) != "" {
-			return TriageResult{Field: f, Kind: TriageDeterministic, Deterministic: contactGitHub}
-		}
+	var answer string
+	switch {
+	case id == "firstname" || id == "first_name" || label == "first name" || label == "given name":
+		answer = contact.FirstName
+	case id == "lastname" || id == "last_name" || label == "last name" || label == "family name":
+		answer = contact.LastName
+	case label == "full name":
+		answer = strings.TrimSpace(contact.FirstName + " " + contact.LastName)
+	case id == "email" || kind == "email" || label == "email address" || label == "email":
+		answer = contact.Email
+	case id == "phone" || kind == "phone" || label == "phone number":
+		answer = contact.Phone
+	case strings.Contains(label, "linkedin") || id == "linkedin":
+		answer = contact.LinkedIn
+	case strings.Contains(label, "github") || id == "github":
+		answer = contact.GitHub
+	default:
+		return TriageResult{Field: f, Kind: TriageLLM}
 	}
-
-	// Everything else goes to the LLM.
-	return TriageResult{Field: f, Kind: TriageLLM}
+	if strings.TrimSpace(answer) == "" || len(f.Options) > 0 {
+		return TriageResult{Field: f, Kind: TriageManual}
+	}
+	return TriageResult{Field: f, Kind: TriageDeterministic, Deterministic: answer}
 }
 
 // ParseWorkableForm parses a Workable form response into a flat list of FormFields.

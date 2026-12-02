@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -18,6 +19,7 @@ const (
 	btnAddCV   = "➕ Add CV"
 	btnSearch  = "🔍 Search jobs"
 	btnJobs    = "💼 Matched jobs"
+	btnSaved   = "⭐ Saved"
 )
 
 func (a *App) downloadFile(doc *tele.Document) (io.ReadCloser, error) {
@@ -83,6 +85,7 @@ func homeKeyboard() *tele.ReplyMarkup {
 	m := &tele.ReplyMarkup{ResizeKeyboard: true}
 	m.Reply(
 		m.Row(m.Text(btnSearch), m.Text(btnJobs)),
+		m.Row(m.Text(btnSaved)),
 		m.Row(m.Text(btnProfile), m.Text(btnMyCVs)),
 		m.Row(m.Text(btnAddCV)),
 	)
@@ -98,6 +101,25 @@ func forceReply(placeholder string) *tele.ReplyMarkup {
 
 func respondToast(c tele.Context, text string) {
 	_ = c.Respond(&tele.CallbackResponse{Text: text, ShowAlert: false})
+}
+
+// dropUnchangedEdit swallows Telegram's "message is not modified" 400.
+// A second tap on the same button edits the message to the content it already has.
+func dropUnchangedEdit(next tele.HandlerFunc) tele.HandlerFunc {
+	return func(c tele.Context) error {
+		err := next(c)
+		if err == nil || !unchangedMessage(err) {
+			return err
+		}
+		if c.Callback() != nil {
+			_ = c.Respond()
+		}
+		return nil
+	}
+}
+
+func unchangedMessage(err error) bool {
+	return errors.Is(err, tele.ErrSameMessageContent) || errors.Is(err, tele.ErrMessageNotModified)
 }
 
 func statusLabel(s models.CVStatus) string {

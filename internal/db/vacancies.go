@@ -25,14 +25,14 @@ func NewVacanciesRepo(pool *pgxpool.Pool) *VacanciesRepo {
 
 const vacancyColumns = `id, provider, external_id, url, company, company_key, title, description,
 	location, workplace, employment_type, posted_at, fingerprint, raw, job_context,
-	application_form, created_at`
+	application_form, created_at, canonical_url, last_seen`
 
 func scanVacancy(row pgx.Row) (*models.Vacancy, error) {
 	var v models.Vacancy
 	err := row.Scan(
 		&v.ID, &v.Provider, &v.ExternalID, &v.URL, &v.Company, &v.CompanyKey, &v.Title, &v.Description,
 		&v.Location, &v.Workplace, &v.EmploymentType, &v.PostedAt, &v.Fingerprint, &v.Raw,
-		&v.JobContext, &v.ApplicationForm, &v.CreatedAt,
+		&v.JobContext, &v.ApplicationForm, &v.CreatedAt, &v.CanonicalURL, &v.LastSeen,
 	)
 	if err != nil {
 		return nil, err
@@ -105,6 +105,24 @@ func (r *VacanciesRepo) SetJobContext(ctx context.Context, id uuid.UUID, ctxJSON
 		UPDATE vacancies SET job_context = $2 WHERE id = $1`, id, ctxJSON)
 	if err != nil {
 		return fmt.Errorf("set job_context: %w", err)
+	}
+	return nil
+}
+
+// SetJobContextIfCurrent avoids caching an extraction against changed vacancy facts.
+func (r *VacanciesRepo) SetJobContextIfCurrent(ctx context.Context, current models.Vacancy, contextJSON json.RawMessage) error {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE vacancies SET job_context = $2 WHERE id = $1
+			AND description IS NOT DISTINCT FROM $3 AND title IS NOT DISTINCT FROM $4
+			AND company IS NOT DISTINCT FROM $5 AND location IS NOT DISTINCT FROM $6
+			AND workplace IS NOT DISTINCT FROM $7 AND employment_type IS NOT DISTINCT FROM $8`,
+		current.ID, contextJSON, current.Description, current.Title, current.Company, current.Location,
+		current.Workplace, current.EmploymentType)
+	if err != nil {
+		return fmt.Errorf("set job context: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("vacancy content changed during extraction")
 	}
 	return nil
 }

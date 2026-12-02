@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 )
 
@@ -17,6 +18,8 @@ type SearchQuery struct {
 
 // RawVacancy is the normalized output of a provider search.
 type RawVacancy struct {
+	Source         string
+	CanonicalURL   *string
 	ExternalID     string
 	URL            *string
 	Company        *string
@@ -35,6 +38,8 @@ type Provider interface {
 	Name() string
 	Search(ctx context.Context, q SearchQuery) ([]RawVacancy, error)
 }
+
+var ErrFormNotFound = errors.New("application form not found")
 
 // FormFetcher is an optional capability for providers that can fetch application forms.
 type FormFetcher interface {

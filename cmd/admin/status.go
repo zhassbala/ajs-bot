@@ -6,9 +6,12 @@ import (
 	"time"
 
 	"cv-extractor/internal/admin"
+	"cv-extractor/internal/db"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func runStatus(ctx context.Context, store *admin.Store, args []string) {
+func runStatus(ctx context.Context, pool *pgxpool.Pool, store *admin.Store, args []string) {
 	older := flagDuration(args, "older", 15*time.Minute)
 	ov, err := store.Overview(ctx, older)
 	if err != nil {
@@ -41,6 +44,25 @@ func runStatus(ctx context.Context, store *admin.Store, args []string) {
 		"available", "running", "retryable", "scheduled", "pending",
 		"completed", "discarded", "cancelled",
 	})
+
+	total, search, err := db.NewLLMBudgetRepo(pool).Today(ctx)
+	if err != nil {
+		fatal(err)
+	}
+	fmt.Println()
+	fmt.Println("=== OPENAI ATTEMPTS TODAY (Asia/Almaty) ===")
+	fmt.Printf("  overall %d/%d · main search %d/%d\n", total, db.LLMDailyLimit, search, db.LLMSearchLimit)
+
+	progress, err := store.SearchProgress(ctx)
+	if err != nil {
+		fatal(err)
+	}
+	fmt.Println()
+	fmt.Println("=== RECENT SEARCHES ===")
+	for _, run := range progress {
+		fmt.Printf("  %s  %-10s  deadline %s  fetched %d · new %d · unfinished %d\n",
+			run.ID, run.Status, run.DeadlineAt.Format(time.RFC3339), run.Fetched, run.New, run.Unfinished)
+	}
 
 	fmt.Println()
 	fmt.Println("=== ALERTS ===")

@@ -69,21 +69,22 @@ const (
 )
 
 type User struct {
-	ID             uuid.UUID        `json:"id"`
-	TelegramID     int64            `json:"telegram_id"`
-	FirstName      string           `json:"first_name"`
-	LastName       string           `json:"last_name"`
-	Email          *string          `json:"email,omitempty"`
-	Phone          *string          `json:"phone,omitempty"`
-	LinkedInURL    *string          `json:"linkedin_url,omitempty"`
-	GitHubURL      *string          `json:"github_url,omitempty"`
-	OnboardingStep OnboardingStep   `json:"onboarding_step"`
-	EditField      ProfileEditField `json:"edit_field"`
-	EditCVID       *uuid.UUID       `json:"edit_cv_id,omitempty"`
-	ContextEdit    ContextEditField `json:"context_edit"`
-	Preferences    json.RawMessage  `json:"preferences,omitempty"`
-	CreatedAt      time.Time        `json:"created_at"`
-	UpdatedAt      time.Time        `json:"updated_at"`
+	ID               uuid.UUID        `json:"id"`
+	TelegramID       int64            `json:"telegram_id"`
+	TelegramUsername string           `json:"telegram_username,omitempty"`
+	FirstName        string           `json:"first_name"`
+	LastName         string           `json:"last_name"`
+	Email            *string          `json:"email,omitempty"`
+	Phone            *string          `json:"phone,omitempty"`
+	LinkedInURL      *string          `json:"linkedin_url,omitempty"`
+	GitHubURL        *string          `json:"github_url,omitempty"`
+	OnboardingStep   OnboardingStep   `json:"onboarding_step"`
+	EditField        ProfileEditField `json:"edit_field"`
+	EditCVID         *uuid.UUID       `json:"edit_cv_id,omitempty"`
+	ContextEdit      ContextEditField `json:"context_edit"`
+	Preferences      json.RawMessage  `json:"preferences,omitempty"`
+	CreatedAt        time.Time        `json:"created_at"`
+	UpdatedAt        time.Time        `json:"updated_at"`
 }
 
 type CV struct {
@@ -117,6 +118,8 @@ type Vacancy struct {
 	ID              uuid.UUID       `json:"id"`
 	Provider        string          `json:"provider"`
 	ExternalID      string          `json:"external_id"`
+	CanonicalURL    *string         `json:"canonical_url,omitempty"`
+	LastSeen        time.Time       `json:"last_seen"`
 	URL             *string         `json:"url,omitempty"`
 	Company         *string         `json:"company,omitempty"`
 	CompanyKey      *string         `json:"company_key,omitempty"`

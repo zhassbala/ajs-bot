@@ -17,13 +17,23 @@ type Cluster struct {
 	Extra   int
 }
 
-// BrowsableStatuses are match statuses that still appear in /jobs.
-func BrowsableStatuses() []string {
+// InboxStatuses are undecided matches listed by /jobs.
+func InboxStatuses() []string {
 	return []string{
 		string(models.MatchStatusScored),
 		string(models.MatchStatusSent),
-		string(models.MatchStatusSaved),
 	}
+}
+
+// SavedStatuses are matches filed for later, listed by /saved.
+func SavedStatuses() []string {
+	return []string{string(models.MatchStatusSaved)}
+}
+
+// BrowsableStatuses are matches the user has not dismissed. Save, unsave, and
+// skip transition from this set.
+func BrowsableStatuses() []string {
+	return append(InboxStatuses(), SavedStatuses()...)
 }
 
 // GroupKey is the role id shared by regional copies. A vacancy with no

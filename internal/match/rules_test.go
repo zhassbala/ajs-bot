@@ -320,6 +320,28 @@ func TestLocationAndLanguageConstraints(t *testing.T) {
 		t.Fatal("timezone-only gap should stay eligible when dealbreaker is off")
 	}
 
+	remoteSpain := models.Vacancy{Workplace: strPtr("remote"), Location: strPtr("Spain")}
+	sig = EvaluatePreferences(digest.UserPreferences{
+		Location: digest.LocationPreferences{Region: digest.ConfidentString{Value: "Almaty, Kazakhstan", Confidence: 1}},
+	}, remoteSpain, digest.JobContext{EligibleRegions: []string{"spain"}})
+	if sig.RegionConflict {
+		t.Fatal("remote listing location should not be a residency lock")
+	}
+
+	onsiteSpain := models.Vacancy{Workplace: strPtr("on-site"), Location: strPtr("Spain")}
+	sig = EvaluatePreferences(digest.UserPreferences{
+		Location: digest.LocationPreferences{Region: digest.ConfidentString{Value: "Almaty, Kazakhstan", Confidence: 1}},
+	}, onsiteSpain, digest.JobContext{EligibleRegions: []string{"spain"}})
+	if !sig.RegionConflict {
+		t.Fatal("on-site country should stay a residency lock")
+	}
+
+	remoteUSCanada := models.Vacancy{Workplace: strPtr("remote"), Location: strPtr("United States")}
+	sig = EvaluatePreferences(utc5, remoteUSCanada, digest.JobContext{EligibleRegions: []string{"united states", "canada"}})
+	if !sig.RegionConflict {
+		t.Fatal("remote role limited to extra countries should stay locked")
+	}
+
 	ukrainian := digest.JobContext{RequiredLanguages: []string{"ukrainian"}}
 	sig = EvaluatePreferences(utc5, models.Vacancy{}, ukrainian)
 	if sig.LanguageMismatch == "" {
@@ -333,9 +355,9 @@ func TestLocationAndLanguageConstraints(t *testing.T) {
 // TestEligibilityFilter tests hard eligibility filtering based on dealbreakers.
 func TestEligibilityFilter(t *testing.T) {
 	cases := []struct {
-		name       string
-		prefs      digest.UserPreferences
-		sig        PreferenceSignals
+		name         string
+		prefs        digest.UserPreferences
+		sig          PreferenceSignals
 		wantEligible bool
 	}{
 		{
@@ -430,7 +452,7 @@ func TestMergeExtractedPreferences(t *testing.T) {
 	}
 
 	extracted := digest.ExtractedPreferences{
-		SpokenLanguages: []digest.SkillItem{{Name: "german"}},
+		SpokenLanguages:     []digest.SkillItem{{Name: "german"}},
 		PreferredIndustries: []digest.SkillItem{{Name: "fintech"}},
 	}
 

@@ -1,0 +1,31 @@
+fixture_id,go_stage,go_score,threshold,shadow_score,required_unknown,manual_label,scenario
+synth-001,scored,95,75,94,0,fit,The posting requires three years of Go and PostgreSQL. The CV describes five years maintaining Go payment services and PostgreSQL migrations.
+synth-002,scored,69,75,93,0,fit,The posting requires Kubernetes and continuous delivery. The CV uses the shorthand K8s and describes GitOps rollout automation with Argo CD.
+synth-003,excluded,,75,89,0,fit,The posting explicitly accepts remote hires in Kazakhstan. The CV header lists Almaty in Kazakhstan and includes the required Go and Redis projects.
+synth-004,prefiltered,,80,91,0,fit,The opening is titled Runtime Steward and requires Go services on Linux. The CV documents Go daemon ownership and Linux incident response under the title Platform Engineer.
+synth-005,scored,92,80,72,1,fit,The posting requires production on-call experience. The CV documents a primary pager rotation and incident ownership without using the term on-call.
+synth-006,scored,86,75,87,0,fit,The posting requires API versioning and contract tests. The CV describes an OpenAPI migration and consumer contracts that prevented breaking changes.
+synth-007,scored,89,75,91,0,fit,The posting requires message replay and deduplication in Kafka. The CV describes operating replayable Kafka consumers with idempotent writes.
+synth-008,scored,82,75,85,0,fit,The posting requires English B2 and Go observability work. The CV lists English C1 and production OpenTelemetry instrumentation.
+synth-009,scored,78,75,88,0,fit,The role asks for Terraform and database disaster recovery. The CV documents reusable Terraform modules and a successful PostgreSQL point-in-time recovery exercise.
+synth-010,scored,80,80,80,0,fit,The posting requires Go and Redis. The CV shows both in production while the optional GraphQL experience is absent.
+synth-011,scored,78,75,72,1,borderline,The posting asks for independent Kubernetes operations. The CV shows production deployments and troubleshooting with no evidence of maintaining the cluster.
+synth-012,scored,73,75,80,0,borderline,The posting asks for Kafka operations. The CV shows operating NATS JetStream with equivalent retention and replay features but lists Kafka only in a training lab.
+synth-013,excluded,,75,77,1,borderline,The posting requires a four-hour overlap with London. The CV lists Almaty and regional remote work but never gives available working hours.
+synth-014,prefiltered,,80,68,2,borderline,The data platform opening requires Go and Airflow. The CV uses a general Software Developer title and describes Go pipelines without naming a scheduler or workflow ownership.
+synth-015,scored,76,75,79,0,borderline,The posting asks for four years shipping Go systems. The CV shows three years of Go and a prior year implementing closely related distributed systems in Java.
+synth-016,scored,70,75,71,1,borderline,The posting asks for Go and experience with a regulated audit. The CV documents production Go work and fintech employment without describing any audit involvement.
+synth-017,scored,72,75,75,0,borderline,The posting asks for a production gRPC migration. The CV describes maintaining production REST services and completing a gRPC migration in an internal prototype.
+synth-018,scored,81,80,74,1,borderline,The posting requires mentoring engineers and leading design reviews. The CV includes mentoring interns and attending reviews without showing who led them.
+synth-019,scored,76,80,79,0,borderline,The posting seeks a consultant with two production migrations to AWS. The CV shows one AWS migration and one OpenStack migration of comparable scope.
+synth-020,scored,75,75,75,1,borderline,The posting requires using Grafana dashboards to lead production incident investigations. The CV shows dashboard ownership and incident participation with leadership unspecified.
+synth-021,scored,86,75,30,0,not_fit,The posting requires six years of production Go. The CV explicitly states three years of Go and six total years of experience.
+synth-022,scored,72,75,85,0,not_fit,An active security certification is required on day one. The CV lists a completed preparation course and explicitly says the exam has not been taken.
+synth-023,excluded,,75,88,0,not_fit,The posting accepts hires based in the UK only. The CV states that the candidate can work solely from Kazakhstan and documents all technical requirements.
+synth-024,prefiltered,,75,15,3,not_fit,The vacancy is for a Go platform engineer who owns Kubernetes and Terraform. The CV describes illustration and visual branding with no software experience.
+synth-025,scored,53,75,34,0,not_fit,The role requires ownership of PostgreSQL recovery. The CV describes read-only MySQL reporting and explicitly rules out database administration.
+synth-026,scored,77,75,78,0,not_fit,The posting requires administering production Kubernetes clusters. The CV lists Kubernetes and production deployments but explicitly states that another team owned all clusters.
+synth-027,scored,71,75,82,0,not_fit,The vacancy requires designing PCI controls. The CV states the candidate wrote unrelated internal tooling at a payment company and never participated in compliance projects.
+synth-028,scored,68,75,42,0,not_fit,The posting requires spoken German C1 for client calls. The CV explicitly lists German A1 and English C2.
+synth-029,excluded,,80,49,0,not_fit,The posting requires a fixed on-site shift in Berlin. The CV states that relocation and on-site work are unavailable and lists Go only in self-study.
+synth-030,scored,79,80,79,3,not_fit,The posting demands independent incident ownership and production Kafka and Terraform operations. The CV lists all three keywords in a reading list with no implementation evidence.

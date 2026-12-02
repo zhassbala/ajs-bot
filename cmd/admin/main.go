@@ -13,13 +13,18 @@ import (
 )
 
 func main() {
-	_ = godotenv.Load()
-
 	if len(os.Args) < 2 || os.Args[1] == "-h" || os.Args[1] == "--help" || os.Args[1] == "help" {
 		printUsage()
 		os.Exit(0)
 	}
 
+	if len(os.Args) >= 3 && os.Args[1] == "match-eval" && os.Args[2] == "calibrate" {
+		if err := runCalibration(os.Args[3:], os.Stdout); err != nil {
+			fatal(err)
+		}
+		return
+	}
+	_ = godotenv.Load()
 	cfg, err := config.LoadAdmin()
 	if err != nil {
 		fatal(err)
@@ -38,7 +43,7 @@ func main() {
 
 	switch cmd {
 	case "status":
-		runStatus(ctx, store, args)
+		runStatus(ctx, pool, store, args)
 	case "jobs":
 		runJobs(ctx, store, args)
 	case "cvs":
@@ -47,6 +52,10 @@ func main() {
 		runStuck(ctx, store, args)
 	case "show":
 		runShow(ctx, store, args)
+	case "match-eval":
+		if err := runMatchEval(ctx, store, args, os.Stdout); err != nil {
+			fatal(err)
+		}
 	case "requeue":
 		runRequeue(ctx, pool, store, args)
 	default:
@@ -71,6 +80,12 @@ Commands:
   stuck [--older Dur] [--limit N]
                          CVs stuck in pending/processing (default older 15m)
   show <cv-uuid|job-id>  Detail for a CV or River job (includes errors)
+  match-eval report [--days 30] [--format text|csv]
+                         Report shadow and source metrics
+  match-eval label <pair-id> <fit|borderline|not_fit>
+                         Annotate a shadow pair
+  match-eval calibrate [--input path]
+                         Compare outcomes on labeled synthetic fixtures
   requeue <cv-uuid>      Reset CV to pending and enqueue a new digest job
 
 Examples:

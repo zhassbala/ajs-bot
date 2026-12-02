@@ -17,9 +17,9 @@ type PreferenceSignals struct {
 	LanguageMismatch      string // reason string, "" if none
 	SalaryBelowAbsolute   bool
 	SalaryDetail          string
-	RegionConflict        bool   // job locks candidates to countries/regions the user is outside
+	RegionConflict        bool // job locks candidates to countries/regions the user is outside
 	RegionDetail          string
-	TimezoneConflict      bool   // job names a timezone more than a few hours from the user, with no country lock
+	TimezoneConflict      bool // job names a timezone more than a few hours from the user, with no country lock
 	TimezoneDetail        string
 	PreferredIndustryHits []string
 	SalaryMeetsTarget     bool
@@ -251,17 +251,17 @@ var openRegionTerms = map[string]struct{}{
 // can still be rejected for someone at UTC+5.
 var regionOffsets = map[string][2]int{
 	"united states": {-10, -4}, "usa": {-10, -4}, "us": {-10, -4}, "america": {-10, -4},
-	"canada":    {-8, -3},
-	"brazil":    {-5, -2},
+	"canada":        {-8, -3},
+	"brazil":        {-5, -2},
 	"latin america": {-8, -2}, "latam": {-8, -2}, "south america": {-5, -2},
 	"mexico": {-8, -5},
 	"europe": {-1, 3}, "eu": {-1, 3}, "european union": {-1, 3},
 	"uk": {0, 1}, "united kingdom": {0, 1}, "britain": {0, 1},
 	"germany": {1, 2}, "france": {1, 2}, "netherlands": {1, 2}, "spain": {1, 2}, "poland": {1, 2},
 	"ukraine": {2, 3},
-	"turkey": {3, 3},
-	"uae": {4, 4}, "dubai": {4, 4},
-	"india": {5, 6},
+	"turkey":  {3, 3},
+	"uae":     {4, 4}, "dubai": {4, 4},
+	"india":     {5, 6},
 	"singapore": {8, 8}, "china": {8, 8}, "japan": {9, 9}, "australia": {8, 11},
 }
 
@@ -269,7 +269,12 @@ const timezoneSlackHours = 3
 
 func regionLockConflict(prefs digest.UserPreferences, vac models.Vacancy, job digest.JobContext) (bool, string) {
 	regions := closedRegions(job.EligibleRegions)
-	if len(regions) == 0 && vac.Location != nil {
+	// A remote listing's own location is where the company posted it, not a
+	// residency rule. Keep a lock only when the model names somewhere else.
+	if remoteListing(vac) && regionsEchoLocation(regions, vac.Location) {
+		regions = nil
+	}
+	if len(regions) == 0 && vac.Location != nil && !remoteListing(vac) {
 		regions = closedRegions([]string{*vac.Location})
 	}
 	if len(regions) == 0 {
@@ -330,6 +335,27 @@ func timezoneOnlyConflict(prefs digest.UserPreferences, job digest.JobContext) (
 		return false, ""
 	}
 	return true, "timezone " + strings.TrimSpace(job.TimezoneRequirement)
+}
+
+func remoteListing(vac models.Vacancy) bool {
+	return vac.Workplace != nil && strings.EqualFold(strings.TrimSpace(*vac.Workplace), "remote")
+}
+
+// regionsEchoLocation reports that every named region is just the listing location.
+func regionsEchoLocation(regions []string, location *string) bool {
+	if len(regions) == 0 || location == nil {
+		return false
+	}
+	loc := strings.ToLower(strings.TrimSpace(*location))
+	if loc == "" {
+		return false
+	}
+	for _, region := range regions {
+		if region != loc && !strings.Contains(loc, region) && !strings.Contains(region, loc) {
+			return false
+		}
+	}
+	return true
 }
 
 func closedRegions(in []string) []string {

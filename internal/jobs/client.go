@@ -14,21 +14,26 @@ import (
 	tele "gopkg.in/telebot.v3"
 )
 
-const QueueScoring = "scoring"
+const (
+	QueueScoring  = "scoring"
+	QueueDelivery = "delivery"
+)
 
 type WorkerDeps struct {
-	Pool      *pgxpool.Pool
-	Users     *db.UsersRepo
-	CVs       *db.CVsRepo
-	Vacancies *db.VacanciesRepo
-	Matches   *db.MatchesRepo
-	Hidden    *db.HiddenCompaniesRepo
-	Store     *storage.Store
-	Bot       *tele.Bot
-	Providers []providers.Provider
-	FormFetch providers.FormFetcher
-	OllamaURL string
-	Model     string
+	Pool                  *pgxpool.Pool
+	Users                 *db.UsersRepo
+	CVs                   *db.CVsRepo
+	Vacancies             *db.VacanciesRepo
+	Matches               *db.MatchesRepo
+	Hidden                *db.HiddenCompaniesRepo
+	Store                 *storage.Store
+	Bot                   *tele.Bot
+	Providers             []providers.Provider
+	FormFetch             providers.FormFetcher
+	AI                    *AIService
+	AllowedUsername       string
+	PeriodicSearchEnabled bool
+	ShadowEnabled         bool
 }
 
 func NewRiverClient(pool *pgxpool.Pool, workers *river.Workers) (*river.Client[pgx.Tx], error) {
@@ -36,6 +41,8 @@ func NewRiverClient(pool *pgxpool.Pool, workers *river.Workers) (*river.Client[p
 		Queues: map[string]river.QueueConfig{
 			river.QueueDefault: {MaxWorkers: 2},
 			QueueScoring:       {MaxWorkers: 1},
+			QueueDelivery:      {MaxWorkers: 2},
+			QueueShadow:        {MaxWorkers: 1},
 		},
 		Workers: workers,
 	})
@@ -43,62 +50,71 @@ func NewRiverClient(pool *pgxpool.Pool, workers *river.Workers) (*river.Client[p
 
 func RegisterDigestWorker(workers *river.Workers, deps WorkerDeps) {
 	river.AddWorker(workers, &DigestWorker{
-		CVs:       deps.CVs,
-		Users:     deps.Users,
-		Store:     deps.Store,
-		Bot:       deps.Bot,
-		OllamaURL: deps.OllamaURL,
-		Model:     deps.Model,
+		CVs:             deps.CVs,
+		Users:           deps.Users,
+		Store:           deps.Store,
+		AllowedUsername: deps.AllowedUsername,
+		Bot:             deps.Bot,
+		AI:              deps.AI,
 	})
 }
 
 type SearchWorkerSet struct {
 	Search   *SearchWorker
 	Periodic *PeriodicSearchWorker
+	Deliver  *DeliverWorker
 }
 
 // RegisterSearchWorkers registers the job-search workers and returns the set so
 // the caller can set their enqueuers after the River client is created.
 func RegisterSearchWorkers(workers *river.Workers, deps WorkerDeps) *SearchWorkerSet {
 	searchWorker := &SearchWorker{
-		CVs:       deps.CVs,
-		Vacancies: deps.Vacancies,
-		Matches:   deps.Matches,
-		Hidden:    deps.Hidden,
-		Providers: deps.Providers,
-		Bot:       deps.Bot,
+		CVs:             deps.CVs,
+		Vacancies:       deps.Vacancies,
+		Hidden:          deps.Hidden,
+		Runs:            db.NewSearchRunsRepo(deps.Pool),
+		Providers:       deps.Providers,
+		CaptureShadow:   deps.ShadowEnabled,
+		Users:           deps.Users,
+		AllowedUsername: deps.AllowedUsername,
 	}
 	periodicWorker := &PeriodicSearchWorker{
-		CVs: deps.CVs,
+		CVs:             deps.CVs,
+		Enabled:         deps.PeriodicSearchEnabled,
+		AllowedUsername: deps.AllowedUsername,
 	}
 	river.AddWorker(workers, searchWorker)
 	river.AddWorker(workers, periodicWorker)
 	river.AddWorker(workers, &ExtractVacancyWorker{
-		Vacancies: deps.Vacancies,
-		Matches:   deps.Matches,
-		CVs:       deps.CVs,
-		Users:     deps.Users,
-		OllamaURL: deps.OllamaURL,
-		Model:     deps.Model,
+		Runs: db.NewSearchRunsRepo(deps.Pool), Vacancies: deps.Vacancies,
+		Matches:         deps.Matches,
+		CVs:             deps.CVs,
+		Users:           deps.Users,
+		AI:              deps.AI,
+		AllowedUsername: deps.AllowedUsername,
 	})
-	river.AddWorker(workers, &DeliverWorker{
-		Users:      deps.Users,
-		CVs:        deps.CVs,
-		Matches:    deps.Matches,
-		Bot:        deps.Bot,
-		MaxSnoozes: 30,
-	})
+	deliveryWorker := &DeliverWorker{
+		Users:           deps.Users,
+		CVs:             deps.CVs,
+		Matches:         deps.Matches,
+		Runs:            db.NewSearchRunsRepo(deps.Pool),
+		Bot:             deps.Bot,
+		AllowedUsername: deps.AllowedUsername,
+	}
+	river.AddWorker(workers, deliveryWorker)
 	river.AddWorker(workers, &PrepareAnswersWorker{
-		Users:     deps.Users,
-		CVs:       deps.CVs,
-		Vacancies: deps.Vacancies,
-		Matches:   deps.Matches,
-		FormFetch: deps.FormFetch,
-		OllamaURL: deps.OllamaURL,
-		Model:     deps.Model,
-		Bot:       deps.Bot,
+		Users:           deps.Users,
+		CVs:             deps.CVs,
+		Vacancies:       deps.Vacancies,
+		Matches:         deps.Matches,
+		FormFetch:       deps.FormFetch,
+		AllowedUsername: deps.AllowedUsername,
+		AI:              deps.AI,
+		Bot:             deps.Bot,
 	})
-	return &SearchWorkerSet{Search: searchWorker, Periodic: periodicWorker}
+	river.AddWorker(workers, &ShadowWorker{Repo: db.NewShadowRepo(deps.Pool), CVs: deps.CVs,
+		Vacancies: deps.Vacancies, AI: deps.AI, Enabled: deps.ShadowEnabled})
+	return &SearchWorkerSet{Search: searchWorker, Periodic: periodicWorker, Deliver: deliveryWorker}
 }
 
 func NewInsertOnlyClient(pool *pgxpool.Pool) (*river.Client[pgx.Tx], error) {
@@ -111,11 +127,14 @@ func NewInsertOnlyClient(pool *pgxpool.Pool) (*river.Client[pgx.Tx], error) {
 	river.AddWorker(workers, &ExtractVacancyWorker{})
 	river.AddWorker(workers, &DeliverWorker{})
 	river.AddWorker(workers, &PrepareAnswersWorker{})
+	river.AddWorker(workers, &ShadowWorker{})
 
 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
 		Queues: map[string]river.QueueConfig{
 			river.QueueDefault: {MaxWorkers: 1},
 			QueueScoring:       {MaxWorkers: 1},
+			QueueDelivery:      {MaxWorkers: 1},
+			QueueShadow:        {MaxWorkers: 1},
 		},
 		Workers: workers,
 	})

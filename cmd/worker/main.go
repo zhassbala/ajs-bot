@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -11,9 +12,11 @@ import (
 	"cv-extractor/internal/config"
 	"cv-extractor/internal/db"
 	"cv-extractor/internal/jobs"
+	"cv-extractor/internal/openai"
 	"cv-extractor/internal/providers"
 	"cv-extractor/internal/storage"
 
+	"github.com/google/uuid"
 	"github.com/joho/godotenv"
 	"github.com/riverqueue/river"
 	tele "gopkg.in/telebot.v3"
@@ -45,6 +48,7 @@ func main() {
 		Token:     cfg.TelegramBotToken,
 		Poller:    nil,
 		ParseMode: tele.ModeHTML,
+		Client:    &http.Client{Timeout: 15 * time.Second},
 	})
 	if err != nil {
 		slog.Error("telegram bot for notify", "err", err)
@@ -64,28 +68,16 @@ func main() {
 	workable := providers.NewWorkable()
 
 	workers := river.NewWorkers()
-	jobs.RegisterDigestWorker(workers, jobs.WorkerDeps{
-		Pool:      pool,
-		Users:     users,
-		CVs:       cvs,
-		Store:     store,
-		Bot:       tgBot,
-		OllamaURL: cfg.OllamaURL,
-		Model:     cfg.OllamaModel,
-	})
-	searchSet := jobs.RegisterSearchWorkers(workers, jobs.WorkerDeps{
-		Pool:      pool,
-		Users:     users,
-		CVs:       cvs,
-		Vacancies: vacancies,
-		Matches:   matches,
-		Hidden:    hidden,
-		Providers: []providers.Provider{workable},
-		FormFetch: workable,
-		Bot:       tgBot,
-		OllamaURL: cfg.OllamaURL,
-		Model:     cfg.OllamaModel,
-	})
+	openAIClient := openai.NewClient(cfg.OpenAIKey, openai.WithModel(cfg.OpenAIModel))
+	ai := jobs.NewAIService(openAIClient, db.NewLLMBudgetRepo(pool))
+	deps := jobs.WorkerDeps{
+		Pool: pool, Users: users, CVs: cvs, Vacancies: vacancies, Matches: matches, Hidden: hidden,
+		Providers: []providers.Provider{workable}, FormFetch: workable, Store: store, Bot: tgBot, AI: ai,
+		PeriodicSearchEnabled: cfg.PeriodicSearch, AllowedUsername: cfg.TelegramAllowedUsername,
+		ShadowEnabled: cfg.ShadowEvaluation,
+	}
+	jobs.RegisterDigestWorker(workers, deps)
+	searchSet := jobs.RegisterSearchWorkers(workers, deps)
 
 	client, err := jobs.NewRiverClient(pool, workers)
 	if err != nil {
@@ -93,24 +85,30 @@ func main() {
 		os.Exit(1)
 	}
 
-	enqueuer := &jobs.RiverEnqueuer{Client: client}
+	enqueuer := &jobs.RiverEnqueuer{Client: client, Runs: db.NewSearchRunsRepo(pool)}
 	searchSet.Search.Enqueuer = enqueuer
 	searchSet.Periodic.Enqueuer = enqueuer
-
-	// Periodic 12h search for users with active ready CVs.
-	client.PeriodicJobs().Add(river.NewPeriodicJob(
-		river.PeriodicInterval(12*time.Hour),
-		func() (river.JobArgs, *river.InsertOpts) {
-			return jobs.PeriodicSearchArgs{}, nil
-		},
-		&river.PeriodicJobOpts{},
-	))
+	if cfg.ShadowEvaluation {
+		shadow := db.NewShadowRepo(pool)
+		searchSet.Deliver.ShadowAfterDelivery = func(ctx context.Context, runID uuid.UUID) error {
+			return jobs.ScheduleShadow(ctx, shadow, client, openAIClient.Model(), runID)
+		}
+	}
+	if cfg.PeriodicSearch {
+		client.PeriodicJobs().Add(river.NewPeriodicJob(
+			river.PeriodicInterval(12*time.Hour),
+			func() (river.JobArgs, *river.InsertOpts) {
+				return jobs.PeriodicSearchArgs{}, nil
+			},
+			&river.PeriodicJobOpts{},
+		))
+	}
 
 	if err := client.Start(ctx); err != nil {
 		slog.Error("river start", "err", err)
 		os.Exit(1)
 	}
-	slog.Info("worker started", "model", cfg.OllamaModel)
+	slog.Info("worker started", "periodic_search", cfg.PeriodicSearch, "shadow_evaluation", cfg.ShadowEvaluation)
 
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)

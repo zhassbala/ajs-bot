@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"cv-extractor/internal/config"
 	"cv-extractor/internal/digest"
 	"cv-extractor/internal/models"
 
@@ -16,7 +17,7 @@ import (
 
 func (a *App) handleStart(c tele.Context) error {
 	ctx := context.Background()
-	u, err := a.Users.UpsertByTelegramID(ctx, c.Sender().ID)
+	u, err := a.Users.UpsertByTelegramID(ctx, c.Sender().ID, config.NormalizeTelegramUsername(c.Sender().Username))
 	if err != nil {
 		return c.Send(somethingWrong)
 	}
@@ -65,7 +66,7 @@ func (a *App) handleText(c tele.Context) error {
 
 	// Reply keyboard aliases — escape any mid-form edit.
 	switch text {
-	case btnProfile, btnMyCVs, btnAddCV, btnSearch, btnJobs:
+	case btnProfile, btnMyCVs, btnAddCV, btnSearch, btnJobs, btnSaved:
 		if u.OnboardingStep != models.OnboardingDone {
 			return c.Send("Finish onboarding first — tap /start.")
 		}
@@ -81,6 +82,8 @@ func (a *App) handleText(c tele.Context) error {
 			return a.handleSearch(c)
 		case btnJobs:
 			return a.handleJobs(c)
+		case btnSaved:
+			return a.handleSaved(c)
 		}
 	}
 

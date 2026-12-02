@@ -21,14 +21,14 @@ func NewUsersRepo(pool *pgxpool.Pool) *UsersRepo {
 	return &UsersRepo{pool: pool}
 }
 
-const userColumns = `id, telegram_id, first_name, last_name, email, phone, linkedin_url, github_url,
+const userColumns = `id, telegram_id, COALESCE(telegram_username, ''), first_name, last_name, email, phone, linkedin_url, github_url,
 	onboarding_step::text, edit_field, edit_cv_id, context_edit, preferences, created_at, updated_at`
 
 func scanUser(row pgx.Row) (*models.User, error) {
 	var u models.User
 	var step string
 	err := row.Scan(
-		&u.ID, &u.TelegramID, &u.FirstName, &u.LastName,
+		&u.ID, &u.TelegramID, &u.TelegramUsername, &u.FirstName, &u.LastName,
 		&u.Email, &u.Phone, &u.LinkedInURL, &u.GitHubURL,
 		&step, &u.EditField, &u.EditCVID, &u.ContextEdit, &u.Preferences,
 		&u.CreatedAt, &u.UpdatedAt,
@@ -40,19 +40,31 @@ func scanUser(row pgx.Row) (*models.User, error) {
 	return &u, nil
 }
 
-func (r *UsersRepo) UpsertByTelegramID(ctx context.Context, telegramID int64) (*models.User, error) {
+func (r *UsersRepo) UpsertByTelegramID(ctx context.Context, telegramID int64, username string) (*models.User, error) {
 	row := r.pool.QueryRow(ctx, `
-		INSERT INTO users (telegram_id, onboarding_step)
-		VALUES ($1, 'await_first_name')
-		ON CONFLICT (telegram_id) DO UPDATE SET updated_at = NOW()
+		INSERT INTO users (telegram_id, telegram_username, onboarding_step)
+		VALUES ($1, NULLIF($2, ''), 'await_first_name')
+		ON CONFLICT (telegram_id) DO UPDATE SET
+			telegram_username = COALESCE(NULLIF(EXCLUDED.telegram_username, ''), users.telegram_username),
+			updated_at = NOW()
 		RETURNING `+userColumns,
-		telegramID,
+		telegramID, username,
 	)
 	u, err := scanUser(row)
 	if err != nil {
 		return nil, fmt.Errorf("upsert user: %w", err)
 	}
 	return u, nil
+}
+
+func (r *UsersRepo) RememberTelegramUsername(ctx context.Context, telegramID int64, username string) error {
+	if username == "" {
+		return nil
+	}
+	_, err := r.pool.Exec(ctx, `
+		UPDATE users SET telegram_username = $2, updated_at = NOW()
+		WHERE telegram_id = $1 AND telegram_username IS DISTINCT FROM $2`, telegramID, username)
+	return err
 }
 
 func (r *UsersRepo) GetByTelegramID(ctx context.Context, telegramID int64) (*models.User, error) {

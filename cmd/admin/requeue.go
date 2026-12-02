@@ -34,11 +34,19 @@ func runRequeue(ctx context.Context, pool *pgxpool.Pool, store *admin.Store, arg
 	}
 	enqueuer := &jobs.RiverEnqueuer{Client: client}
 
-	if err := store.ResetCVForRequeue(ctx, cvID); err != nil {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
 		fatal(err)
 	}
-	if err := enqueuer.EnqueueDigestCV(ctx, nil, cvID); err != nil {
+	defer tx.Rollback(ctx)
+	if err := store.ResetCVForRequeue(ctx, tx, cvID); err != nil {
+		fatal(err)
+	}
+	if err := enqueuer.EnqueueDigestCV(ctx, tx, cvID); err != nil {
 		fatal(fmt.Errorf("enqueue digest: %w", err))
+	}
+	if err := tx.Commit(ctx); err != nil {
+		fatal(err)
 	}
 	fmt.Printf("requeued digest for cv %s (was %s → pending)\n", cvID, cv.Status)
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"cv-extractor/internal/config"
 	"cv-extractor/internal/db"
 	"cv-extractor/internal/digest"
 	"cv-extractor/internal/models"
@@ -21,16 +22,20 @@ import (
 
 type DigestWorker struct {
 	river.WorkerDefaults[DigestCVArgs]
-	CVs       *db.CVsRepo
-	Users     *db.UsersRepo
-	Store     *storage.Store
-	Bot       *tele.Bot
-	OllamaURL string
-	Model     string
+	CVs             *db.CVsRepo
+	Users           *db.UsersRepo
+	Store           *storage.Store
+	Bot             *tele.Bot
+	AI              *AIService
+	AllowedUsername string
 }
 
 func (w *DigestWorker) Timeout(*river.Job[DigestCVArgs]) time.Duration {
 	return 10 * time.Minute
+}
+
+func (w *DigestWorker) NextRetry(job *river.Job[DigestCVArgs]) time.Time {
+	return job.Args.retryAt
 }
 
 func (w *DigestWorker) Work(ctx context.Context, job *river.Job[DigestCVArgs]) error {
@@ -43,31 +48,56 @@ func (w *DigestWorker) Work(ctx context.Context, job *river.Job[DigestCVArgs]) e
 	if err != nil {
 		return err
 	}
-	if cv == nil {
-		slog.Info("digest: cv missing, skipping", "cv_id", cvID)
+	if cv == nil || cv.Status == models.CVStatusReady {
 		return nil
 	}
+	if config.NormalizeTelegramUsername(w.AllowedUsername) != "" {
+		owner, err := w.Users.GetByID(ctx, cv.UserID)
+		if err != nil {
+			return err
+		}
+		if !ownerAllowed(owner, w.AllowedUsername) {
+			return nil
+		}
+	}
 
-	_ = w.CVs.SetStatus(ctx, cvID, models.CVStatusProcessing, nil)
+	if err := w.CVs.SetStatus(ctx, cvID, models.CVStatusProcessing, nil); err != nil {
+		return err
+	}
 
 	abs := w.Store.AbsolutePath(cv.StoragePath)
 	text, err := digest.ExtractText(abs)
-	if err != nil {
-		msg := err.Error()
-		_ = w.CVs.SetStatus(ctx, cv.ID, models.CVStatusFailed, &msg)
+	if err != nil || strings.TrimSpace(text) == "" {
+		msg := "Could not extract text from the CV PDF."
+		if err := w.CVs.SetStatus(ctx, cv.ID, models.CVStatusFailed, &msg); err != nil {
+			return err
+		}
 		w.notify(ctx, cv, false, "", msg, digest.ContactInfo{}, []string{})
 		return nil // permanent: bad/missing file
 	}
 
-	profile, raw, err := digest.GenerateProfile(text, w.Model, w.OllamaURL)
+	profile, err := w.AI.GenerateProfile(ctx, text)
 	if err != nil {
-		msg := err.Error()
-		last := job.Attempt >= job.MaxAttempts
-		if last {
-			_ = w.CVs.SetStatus(ctx, cv.ID, models.CVStatusFailed, &msg)
-			w.notify(ctx, cv, false, "", msg, digest.ContactInfo{}, []string{})
+		permanent := permanentAIError(err) || job.Attempt >= 3
+		if permanent || job.Attempt >= job.MaxAttempts {
+			msg := err.Error()
+			notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if statusErr := w.CVs.SetStatus(notifyCtx, cvID, models.CVStatusFailed, &msg); statusErr != nil {
+				return statusErr
+			}
+			w.notify(notifyCtx, cv, false, "", msg, digest.ContactInfo{}, nil)
+			if permanent && job.Attempt < job.MaxAttempts {
+				return river.JobCancel(err)
+			}
+		} else {
+			job.Args.retryAt = aiRetryAt(err)
 		}
-		return err // retry while Ollama/network flakes
+		return err
+	}
+	raw, err := json.Marshal(profile)
+	if err != nil {
+		return fmt.Errorf("encode CV profile: %w", err)
 	}
 
 	if err := w.CVs.SetContextAndText(ctx, cvID, raw, &text); err != nil {

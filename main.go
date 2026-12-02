@@ -1,56 +1,79 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
-	"time"
 
+	"cv-extractor/internal/config"
+	"cv-extractor/internal/db"
 	"cv-extractor/internal/digest"
+	"cv-extractor/internal/jobs"
+	"cv-extractor/internal/openai"
+
+	"github.com/joho/godotenv"
 )
 
-// Thin CLI wrapping internal/digest (same behavior as the original script).
 func main() {
-	cvPath := flag.String("cv", "", "Path to the CV file (.pdf)")
-	model := flag.String("model", "qwen2.5:latest", "Local Ollama model to use")
-	apiURL := flag.String("api", "http://localhost:11434/api/chat", "Ollama API endpoint")
+	cvPath := flag.String("cv", "", "Path to the CV PDF")
 	flag.Parse()
-
 	if *cvPath == "" {
-		log.Fatal("Error: Please provide a path to a CV using the --cv flag.")
+		log.Fatal("Provide a PDF with -cv.")
 	}
 
-	totalStart := time.Now()
-	fmt.Printf("Reading CV: %s\n", *cvPath)
-	stepStart := time.Now()
+	_ = godotenv.Load()
+	key, model := config.OpenAISettings()
+	if key == "" {
+		log.Fatal("OPENAI_API_KEY is required.")
+	}
+	cfg, err := config.LoadAdmin()
+	if err != nil {
+		log.Fatal(err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
 	text, err := digest.ExtractText(*cvPath)
 	if err != nil {
-		log.Fatalf("Failed to read CV: %v", err)
+		log.Fatal("Could not extract text from the CV PDF.")
 	}
-	fmt.Printf("   extract: %s\n", time.Since(stepStart).Round(time.Millisecond))
-
-	fmt.Printf("Processing with %s...\n", *model)
-	stepStart = time.Now()
-	profile, raw, err := digest.GenerateProfile(text, *model, *apiURL)
+	pool, err := db.Connect(ctx, cfg.DatabaseURL)
 	if err != nil {
-		log.Fatalf("Failed to generate profile: %v", err)
+		log.Fatal("Could not connect to PostgreSQL for OpenAI budget tracking.")
 	}
-	_ = profile
-	fmt.Printf("   ollama:  %s\n", time.Since(stepStart).Round(time.Millisecond))
+	defer pool.Close()
 
-	stepStart = time.Now()
-	ext := filepath.Ext(*cvPath)
-	outName := strings.TrimSuffix(filepath.Base(*cvPath), ext) + "_profile.json"
-	if err := os.WriteFile(outName, append(raw, '\n'), 0o644); err != nil {
-		log.Fatalf("Could not write JSON: %v", err)
+	ai := jobs.NewAIService(openai.NewClient(key, openai.WithModel(model)), db.NewLLMBudgetRepo(pool))
+	profile, err := ai.GenerateProfile(ctx, text)
+	if err != nil {
+		log.Fatal(err)
 	}
-	var pretty any
-	_ = json.Unmarshal(raw, &pretty)
-	fmt.Printf("   write:   %s\n", time.Since(stepStart).Round(time.Millisecond))
-	fmt.Printf("Success! Profile saved to: %s\n", outName)
-	fmt.Printf("total:   %s\n", time.Since(totalStart).Round(time.Millisecond))
+	raw, err := json.MarshalIndent(profile, "", "  ")
+	if err != nil {
+		log.Fatal("Could not encode the CV profile.")
+	}
+	outName := strings.TrimSuffix(filepath.Base(*cvPath), filepath.Ext(*cvPath)) + "_profile.json"
+	f, err := os.OpenFile(outName, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		log.Fatal(err)
+	}
+	_, err = f.Write(append(raw, '\n'))
+	closeErr := f.Close()
+	if err != nil {
+		log.Fatal(err)
+	}
+	if closeErr != nil {
+		log.Fatal(closeErr)
+	}
+	fmt.Printf("Profile saved to %s\n", outName)
 }

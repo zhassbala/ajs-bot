@@ -27,7 +27,7 @@ const matchColumns = `m.id, m.cv_id, m.vacancy_id, m.score, m.score_breakdown, m
 // vacancyColumnsV mirrors vacancyColumns but qualified with the "v" alias for JOIN queries.
 const vacancyColumnsV = `v.id, v.provider, v.external_id, v.url, v.company, v.company_key, v.title, v.description,
 	v.location, v.workplace, v.employment_type, v.posted_at, v.fingerprint, v.raw, v.job_context,
-	v.application_form, v.created_at`
+	v.application_form, v.created_at, v.canonical_url, v.last_seen`
 
 // clusterKeyExpr groups regional copies of the same role. A missing fingerprint
 // stays its own group so untitled rows are not collapsed together.
@@ -67,6 +67,7 @@ func scanMatchWithVacancy(row pgx.Row) (*models.MatchWithVacancy, error) {
 		&mv.Vacancy.CompanyKey, &mv.Vacancy.Title, &mv.Vacancy.Description, &mv.Vacancy.Location, &mv.Vacancy.Workplace,
 		&mv.Vacancy.EmploymentType, &mv.Vacancy.PostedAt, &mv.Vacancy.Fingerprint, &mv.Vacancy.Raw,
 		&mv.Vacancy.JobContext, &mv.Vacancy.ApplicationForm, &mv.Vacancy.CreatedAt,
+		&mv.Vacancy.CanonicalURL, &mv.Vacancy.LastSeen,
 	)
 	if err != nil {
 		return nil, err
@@ -127,7 +128,7 @@ func (r *MatchesRepo) SetStatus(ctx context.Context, id uuid.UUID, status models
 
 func (r *MatchesRepo) SetExcluded(ctx context.Context, id uuid.UUID, breakdown json.RawMessage) error {
 	_, err := r.pool.Exec(ctx, `
-		UPDATE matches SET status = 'excluded', score_breakdown = $2 WHERE id = $1`, id, breakdown)
+		UPDATE matches SET status = 'excluded', score_breakdown = $2 WHERE id = $1 AND status = 'new'`, id, breakdown)
 	if err != nil {
 		return fmt.Errorf("set excluded: %w", err)
 	}
@@ -143,8 +144,11 @@ func (r *MatchesRepo) SetFormAnswers(ctx context.Context, id uuid.UUID, answers 
 	return nil
 }
 
-// CountBrowsableClusters returns how many distinct roles the user can browse.
-func (r *MatchesRepo) CountBrowsableClusters(ctx context.Context, userID uuid.UUID) (int, error) {
+// CountClusters returns how many distinct roles have a match in statuses.
+func (r *MatchesRepo) CountClusters(ctx context.Context, userID uuid.UUID, statuses []string) (int, error) {
+	if len(statuses) == 0 {
+		return 0, nil
+	}
 	var count int
 	err := r.pool.QueryRow(ctx, `
 		SELECT COUNT(*) FROM (
@@ -153,18 +157,21 @@ func (r *MatchesRepo) CountBrowsableClusters(ctx context.Context, userID uuid.UU
 			JOIN vacancies v ON v.id = m.vacancy_id
 			JOIN cvs c ON c.id = m.cv_id
 			WHERE c.user_id = $1
-			  AND m.status IN ('scored', 'sent', 'saved')
+			  AND m.status = ANY($2)
 			  AND `+notHiddenCompanySQL+`
 			GROUP BY 1
-		) groups`, userID).Scan(&count)
+		) groups`, userID, statuses).Scan(&count)
 	if err != nil {
-		return 0, fmt.Errorf("count browsable clusters: %w", err)
+		return 0, fmt.Errorf("count clusters: %w", err)
 	}
 	return count, nil
 }
 
-// ListBrowsableClusterKeys pages distinct role fingerprints, best score first.
-func (r *MatchesRepo) ListBrowsableClusterKeys(ctx context.Context, userID uuid.UUID, offset, limit int) ([]string, error) {
+// ListClusterKeys pages distinct role fingerprints in statuses, best score first.
+func (r *MatchesRepo) ListClusterKeys(ctx context.Context, userID uuid.UUID, statuses []string, offset, limit int) ([]string, error) {
+	if len(statuses) == 0 {
+		return nil, nil
+	}
 	if limit <= 0 {
 		limit = 10
 	}
@@ -174,13 +181,13 @@ func (r *MatchesRepo) ListBrowsableClusterKeys(ctx context.Context, userID uuid.
 		JOIN vacancies v ON v.id = m.vacancy_id
 		JOIN cvs c ON c.id = m.cv_id
 		WHERE c.user_id = $1
-		  AND m.status IN ('scored', 'sent', 'saved')
+		  AND m.status = ANY($2)
 		  AND `+notHiddenCompanySQL+`
 		GROUP BY 1
 		ORDER BY MAX(m.score) DESC NULLS LAST, MAX(m.created_at) DESC
-		LIMIT $2 OFFSET $3`, userID, limit, offset)
+		LIMIT $3 OFFSET $4`, userID, statuses, limit, offset)
 	if err != nil {
-		return nil, fmt.Errorf("list browsable cluster keys: %w", err)
+		return nil, fmt.Errorf("list cluster keys: %w", err)
 	}
 	defer rows.Close()
 	return scanClusterKeys(rows)
@@ -243,19 +250,26 @@ func (r *MatchesRepo) ListClusterMatches(ctx context.Context, userID uuid.UUID, 
 
 // SetClusterStatus updates every match in a role group whose status is in from.
 func (r *MatchesRepo) SetClusterStatus(ctx context.Context, userID uuid.UUID, groupKey string, status models.MatchStatus, from []string) error {
+	return r.SetClusterStatusWithAction(ctx, userID, groupKey, status, from, uuid.Nil, "")
+}
+
+// SetClusterStatusWithAction records a user's Save, Unsave or Skip atomically with the change.
+func (r *MatchesRepo) SetClusterStatusWithAction(ctx context.Context, userID uuid.UUID, groupKey string, status models.MatchStatus, from []string, selectedID uuid.UUID, action string) error {
 	if strings.TrimSpace(groupKey) == "" || len(from) == 0 {
 		return nil
 	}
 	_, err := r.pool.Exec(ctx, `
-		UPDATE matches m
-		SET status = $3
-		FROM vacancies v, cvs c
-		WHERE m.vacancy_id = v.id
-		  AND m.cv_id = c.id
-		  AND c.user_id = $1
-		  AND `+clusterKeyExpr+` = $2
-		  AND m.status = ANY($4)`,
-		userID, groupKey, string(status), from)
+		WITH changed AS (
+			UPDATE matches m
+			SET status = $3
+			FROM vacancies v, cvs c
+			WHERE m.vacancy_id = v.id AND m.cv_id = c.id AND c.user_id = $1
+				AND `+clusterKeyExpr+` = $2 AND m.status = ANY($4) AND m.status <> $3
+			RETURNING m.id, m.vacancy_id
+		)
+		INSERT INTO vacancy_actions (match_id, vacancy_id, cluster_key, action)
+		SELECT id, vacancy_id, $2, $6 FROM changed WHERE id = $5 AND $6 <> ''`,
+		userID, groupKey, string(status), from, selectedID, action)
 	if err != nil {
 		return fmt.Errorf("set cluster status: %w", err)
 	}
@@ -346,12 +360,27 @@ func (r *MatchesRepo) GetByID(ctx context.Context, id uuid.UUID) (*models.Match,
 	return m, nil
 }
 
+// GetOwnedWithVacancy scopes a match to its CV owner before returning it.
+func (r *MatchesRepo) GetOwnedWithVacancy(ctx context.Context, userID, id uuid.UUID) (*models.MatchWithVacancy, error) {
+	row := r.pool.QueryRow(ctx, `
+		SELECT `+matchVacancyColumns+`
+		FROM matches m
+		JOIN vacancies v ON v.id = m.vacancy_id
+		JOIN cvs c ON c.id = m.cv_id
+		WHERE m.id = $1 AND c.user_id = $2`, id, userID)
+	return loadMatchWithVacancy(row)
+}
+
 func (r *MatchesRepo) GetByIDWithVacancy(ctx context.Context, id uuid.UUID) (*models.MatchWithVacancy, error) {
 	row := r.pool.QueryRow(ctx, `
 		SELECT `+matchVacancyColumns+`
 		FROM matches m
 		JOIN vacancies v ON v.id = m.vacancy_id
 		WHERE m.id = $1`, id)
+	return loadMatchWithVacancy(row)
+}
+
+func loadMatchWithVacancy(row pgx.Row) (*models.MatchWithVacancy, error) {
 	mv, err := scanMatchWithVacancy(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

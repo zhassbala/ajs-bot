@@ -141,8 +141,8 @@ func (s *Store) GetCV(ctx context.Context, id uuid.UUID) (*CVRow, error) {
 }
 
 // ResetCVForRequeue sets CV back to pending and clears the error.
-func (s *Store) ResetCVForRequeue(ctx context.Context, id uuid.UUID) error {
-	tag, err := s.pool.Exec(ctx, `
+func (s *Store) ResetCVForRequeue(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	tag, err := tx.Exec(ctx, `
 		UPDATE cvs SET status = 'pending', error_message = NULL, updated_at = NOW()
 		WHERE id = $1`, id)
 	if err != nil {

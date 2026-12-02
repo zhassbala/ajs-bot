@@ -188,42 +188,46 @@ func (a *App) handleCallback(c tele.Context) error {
 		page := 0
 		fmt.Sscanf(payload, "%d", &page)
 		return a.sendJobsList(c, u, page, true)
+	case "saved_page":
+		page := 0
+		fmt.Sscanf(payload, "%d", &page)
+		return a.sendSavedList(c, u, page, true)
 	case "job_menu":
-		id, page, err := parseMatchPagePayload(payload)
+		id, page, fromSaved, err := parseMatchPagePayload(payload)
 		if err != nil {
 			return c.EditOrSend("Invalid job.")
 		}
-		return a.sendJobMenu(c, u, id, page)
+		return a.sendJobMenu(c, u, id, page, fromSaved)
 	case "job_save":
-		id, page, err := parseMatchPagePayload(payload)
+		id, page, fromSaved, err := parseMatchPagePayload(payload)
 		if err != nil {
 			return c.EditOrSend("Invalid job.")
 		}
-		return a.handleJobSave(c, u, id, page)
+		return a.handleJobSave(c, u, id, page, fromSaved)
 	case "job_skip":
-		id, page, err := parseMatchPagePayload(payload)
+		id, page, fromSaved, err := parseMatchPagePayload(payload)
 		if err != nil {
 			return c.EditOrSend("Invalid job.")
 		}
-		return a.handleJobSkip(c, u, id, page)
+		return a.handleJobSkip(c, u, id, page, fromSaved)
 	case "job_hide":
-		id, page, err := parseMatchPagePayload(payload)
+		id, page, fromSaved, err := parseMatchPagePayload(payload)
 		if err != nil {
 			return c.EditOrSend("Invalid job.")
 		}
-		return a.handleJobHide(c, u, id, page)
+		return a.handleJobHide(c, u, id, page, fromSaved)
 	case "job_hide_done":
-		_, page, err := parseMatchPagePayload(payload)
+		_, page, fromSaved, err := parseMatchPagePayload(payload)
 		if err != nil {
 			return c.EditOrSend("Invalid job.")
 		}
-		return a.handleHideDone(c, u, page)
+		return a.handleHideDone(c, u, page, fromSaved)
 	case "job_answers":
-		id, page, err := parseMatchPagePayload(payload)
+		id, page, fromSaved, err := parseMatchPagePayload(payload)
 		if err != nil {
 			return c.EditOrSend("Invalid job.")
 		}
-		return a.handleJobAnswers(c, u, id, page)
+		return a.handleJobAnswers(c, u, id, page, fromSaved)
 	}
 	_ = c.Respond()
 	return nil
