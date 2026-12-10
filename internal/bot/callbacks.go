@@ -104,6 +104,12 @@ func (a *App) handleCallback(c tele.Context) error {
 	case "cv_list":
 		respondToast(c, "CVs")
 		return a.sendCVList(c, u, true)
+	case "cv_retry":
+		id, err := uuid.Parse(payload)
+		if err != nil {
+			return c.EditOrSend("Invalid CV.")
+		}
+		return a.retryDigest(c, u, id)
 	case "cv_menu":
 		respondToast(c, "CV")
 		id, err := uuid.Parse(payload)

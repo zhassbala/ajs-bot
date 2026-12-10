@@ -629,7 +629,7 @@ func TestReleaseBudgetSurvivesRestart(t *testing.T) {
 			t.Fatalf("accepted %d concurrent %s attempts, want %d", got, operation, expected)
 		}
 	}
-	reserveConcurrently(budget, db.LLMOperationSearch, 24, 20)
+	reserveConcurrently(budget, db.LLMOperationSearch, 74, 70)
 	cfg := pool.Config()
 	pool.Close()
 	restartedPool, err := pgxpool.NewWithConfig(ctx, cfg)
@@ -639,13 +639,13 @@ func TestReleaseBudgetSurvivesRestart(t *testing.T) {
 	t.Cleanup(restartedPool.Close)
 	budget = db.NewLLMBudgetRepo(restartedPool)
 	reserveConcurrently(budget, db.LLMOperationSearch, 1, 0)
-	reserveConcurrently(budget, db.LLMOperationShadow, 15, 10)
+	reserveConcurrently(budget, db.LLMOperationShadow, 35, 30)
 	reserveConcurrently(budget, db.LLMOperationDraft, 1, 0)
 	total, search, err := budget.Today(ctx)
-	if err != nil || total != 30 || search != 20 {
-		t.Fatalf("daily budget after restart = (%d, %d, %v), want (30, 20, nil)", total, search, err)
+	if err != nil || total != 100 || search != 70 {
+		t.Fatalf("daily budget after restart = (%d, %d, %v), want (100, 70, nil)", total, search, err)
 	}
-	if got := releaseCount(t, ctx, restartedPool, `SELECT count(*) FROM llm_calls WHERE day = (clock_timestamp() AT TIME ZONE 'Asia/Almaty')::date`); got != 30 {
-		t.Fatalf("persisted attempts for Almaty date = %d, want 30", got)
+	if got := releaseCount(t, ctx, restartedPool, `SELECT count(*) FROM llm_calls WHERE day = (clock_timestamp() AT TIME ZONE 'Asia/Almaty')::date`); got != 100 {
+		t.Fatalf("persisted attempts for Almaty date = %d, want 100", got)
 	}
 }

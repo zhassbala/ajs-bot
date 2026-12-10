@@ -17,6 +17,7 @@ import (
 const (
 	DefaultModel     = "gpt-6-luna"
 	RequestTimeout   = 30 * time.Second
+	CVRequestTimeout = 90 * time.Second
 	defaultEndpoint  = "https://api.openai.com/v1/responses"
 	maxResponseBytes = 4 << 20
 )
@@ -194,12 +195,15 @@ type responsesResult struct {
 	} `json:"usage"`
 }
 
-func (c *Client) generate(ctx context.Context, name, instructions, input string, format schema, result any) (Usage, error) {
+func (c *Client) generate(ctx context.Context, name, instructions, input string, format schema, result any, timeout time.Duration) (Usage, error) {
 	usage := Usage{Model: c.Model()}
 	if !c.Configured() {
 		return usage, &Error{Kind: ErrorMissingKey}
 	}
-	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
+	if timeout <= 0 {
+		timeout = RequestTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	body, err := json.Marshal(responsesRequest{
 		Model: c.model, Store: false, Instructions: instructions, Input: input,

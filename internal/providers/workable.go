@@ -175,18 +175,7 @@ func (w *Workable) mapVacancy(j workableJob) RawVacancy {
 		urlStr = j.URL
 	}
 
-	var descParts []string
-	if d := StripHTML(j.Description); d != "" {
-		descParts = append(descParts, d)
-	}
-	if r := StripHTML(j.RequirementsSection); r != "" {
-		descParts = append(descParts, r)
-	}
-	desc := strings.Join(descParts, "\n\n")
-	desc = CollapseWhitespace(desc)
-	if len(desc) > 6000 {
-		desc = TruncateText(desc, 6000)
-	}
+	desc := FitPosting(j.Description, j.RequirementsSection, StoredPostingLimit)
 
 	fp := fingerprintVacancy(company, title)
 

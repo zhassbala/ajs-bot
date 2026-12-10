@@ -20,7 +20,7 @@ func TestFormatSpendTotals(t *testing.T) {
 	}
 	text := FormatSpend(report)
 	for _, want := range []string{
-		"Today 21/30 attempts · search 20/20",
+		"Today 21/100 attempts · search 20/70",
 		"0.001029",
 		"0.006106",
 		"Total $0.007135 · 21 calls · unknown usage 0 · unknown cost 0",

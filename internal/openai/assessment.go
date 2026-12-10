@@ -83,7 +83,7 @@ func (c *Client) AssessRequirements(ctx context.Context, input AssessmentInput) 
 	var response struct {
 		Assessments []RequirementAssessment `json:"assessments"`
 	}
-	usage, err := c.generate(ctx, "requirement_assessment", assessmentInstructions, string(request), assessmentSchema, &response)
+	usage, err := c.generate(ctx, "requirement_assessment", assessmentInstructions, string(request), assessmentSchema, &response, RequestTimeout)
 	if err != nil {
 		return nil, usage, err
 	}

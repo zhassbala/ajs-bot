@@ -85,8 +85,8 @@ func TestGenerateProfileUsesStructuredOutputAndKeepsContactsLocal(t *testing.T) 
 			t.Fatal("request method, URL or Authorization was incorrect")
 		}
 		deadline, ok := r.Context().Deadline()
-		if !ok || time.Until(deadline) > RequestTimeout || time.Until(deadline) < 29*time.Second {
-			t.Fatal("the request did not receive the model timeout")
+		if !ok || time.Until(deadline) > CVRequestTimeout || time.Until(deadline) < CVRequestTimeout-time.Second {
+			t.Fatal("the request did not receive the CV model timeout")
 		}
 		var body struct {
 			Model string `json:"model"`

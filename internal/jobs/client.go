@@ -40,7 +40,7 @@ func NewRiverClient(pool *pgxpool.Pool, workers *river.Workers) (*river.Client[p
 	return river.NewClient(riverpgxv5.New(pool), &river.Config{
 		Queues: map[string]river.QueueConfig{
 			river.QueueDefault: {MaxWorkers: 2},
-			QueueScoring:       {MaxWorkers: 1},
+			QueueScoring:       {MaxWorkers: 4},
 			QueueDelivery:      {MaxWorkers: 2},
 			QueueShadow:        {MaxWorkers: 1},
 		},

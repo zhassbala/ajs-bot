@@ -15,7 +15,6 @@ import (
 	"cv-extractor/internal/digest"
 	"cv-extractor/internal/match"
 	"cv-extractor/internal/models"
-	"cv-extractor/internal/providers"
 
 	"github.com/google/uuid"
 	"github.com/riverqueue/river"
@@ -120,11 +119,7 @@ func (w *ExtractVacancyWorker) scoreVacancy(ctx context.Context, runID, vacID uu
 			return fmt.Errorf("decode stored job context: %w", err)
 		}
 	} else {
-		raw := providers.RawVacancy{
-			Title: vac.Title, Company: vac.Company, Description: vac.Description, Location: vac.Location,
-			Workplace: vac.Workplace, EmploymentType: vac.EmploymentType,
-		}
-		jobCtx, err = w.AI.generateJobContext(ctx, runID, vac.Provider, digest.VacancyText(raw))
+		jobCtx, err = w.AI.generateJobContext(ctx, runID, vac.Provider, extractionText(vac))
 		if err != nil {
 			return err
 		}
@@ -172,12 +167,15 @@ func (w *ExtractVacancyWorker) scoreMatch(ctx context.Context, m *models.Match, 
 
 	// Hard eligibility filter
 	if ok, reason := match.EligibilityFilter(prefs, sig); !ok {
+		slog.Info("match excluded", "match_id", m.ID, "cv_id", m.CVID, "vacancy_id", vac.ID, "reason", reason)
 		bd := match.Breakdown{ExcludedReason: reason}
 		return w.Matches.SetExcluded(ctx, m.ID, match.BreakdownJSON(bd))
 	}
 
-	// Score with soft preference signals
 	score, breakdown := match.Score(profile, prefs, sig, vac, job)
+	slog.Info("match scored", "match_id", m.ID, "cv_id", m.CVID, "vacancy_id", vac.ID, "score", score,
+		"required_matched", len(breakdown.RequiredMatches), "required_missed", len(breakdown.RequiredMisses),
+		"required_misses", breakdown.RequiredMisses, "penalties", breakdown.SoftPenalties)
 	if err := w.Matches.SetScore(ctx, m.ID, score, match.BreakdownJSON(breakdown)); err != nil {
 		return fmt.Errorf("set score: %w", err)
 	}

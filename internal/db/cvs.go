@@ -101,6 +101,17 @@ func (r *CVsRepo) Delete(ctx context.Context, id, userID uuid.UUID) (*models.CV,
 	return c, nil
 }
 
+// ResetFailed moves a failed CV back to pending. A row that is not failed is left unchanged.
+func (r *CVsRepo) ResetFailed(ctx context.Context, tx pgx.Tx, id, userID uuid.UUID) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		UPDATE cvs SET status = 'pending', error_message = NULL, updated_at = NOW()
+		WHERE id = $1 AND user_id = $2 AND status = 'failed'`, id, userID)
+	if err != nil {
+		return false, fmt.Errorf("reset failed cv: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 func (r *CVsRepo) SetStatus(ctx context.Context, id uuid.UUID, status models.CVStatus, errMsg *string) error {
 	_, err := r.pool.Exec(ctx, `
 		UPDATE cvs SET status = $2, error_message = $3, updated_at = NOW() WHERE id = $1`,

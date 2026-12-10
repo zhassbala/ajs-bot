@@ -63,6 +63,27 @@ func TestRuleFilter(t *testing.T) {
 	}
 }
 
+func TestMustHaveChoiceIsNotALiteralPhrase(t *testing.T) {
+	cv := digest.CVProfile{Search: digest.SearchPrefs{
+		MustHave: []string{"frontend engineering", "javascript or typescript", "react or vue"},
+	}}
+	reactJob := providers.RawVacancy{
+		Title:       strPtr("Senior Frontend Developer"),
+		Description: strPtr("Strong React and TypeScript skills. HTML and CSS."),
+	}
+	if reason := VacancyPrefilterReason(cv, reactJob); reason != "" {
+		t.Fatalf("react posting dropped: %s", reason)
+	}
+	vueJob := providers.RawVacancy{Description: strPtr("We build interfaces with Vue.")}
+	if reason := VacancyPrefilterReason(cv, vueJob); reason != "" {
+		t.Fatalf("vue posting dropped: %s", reason)
+	}
+	other := providers.RawVacancy{Description: strPtr("Java spring developer needed")}
+	if reason := VacancyPrefilterReason(cv, other); reason != "missing_must_have" {
+		t.Fatalf("unrelated posting reason = %q", reason)
+	}
+}
+
 func TestRawVacancyFilter(t *testing.T) {
 	cv := digest.CVProfile{
 		Search: digest.SearchPrefs{
@@ -328,6 +349,23 @@ func TestLocationAndLanguageConstraints(t *testing.T) {
 		t.Fatal("remote listing location should not be a residency lock")
 	}
 
+	greekOnly := models.Vacancy{
+		Workplace:   strPtr("remote"),
+		Location:    strPtr("Athens, Greece"),
+		Description: strPtr("Applicants must be currently resident in Greece."),
+	}
+	sig = EvaluatePreferences(digest.UserPreferences{
+		Location: digest.LocationPreferences{Region: digest.ConfidentString{Value: "Almaty, Kazakhstan", Confidence: 1}},
+	}, greekOnly, digest.JobContext{EligibleRegions: []string{"greece"}})
+	if !sig.RegionConflict {
+		t.Fatal("explicit Greek residency on a remote listing should stay locked")
+	}
+	if ok, _ := EligibilityFilter(digest.UserPreferences{
+		Location: digest.LocationPreferences{Region: digest.ConfidentString{Value: "Almaty, Kazakhstan", Confidence: 1}},
+	}, sig); ok {
+		t.Fatal("explicit residency should exclude")
+	}
+
 	onsiteSpain := models.Vacancy{Workplace: strPtr("on-site"), Location: strPtr("Spain")}
 	sig = EvaluatePreferences(digest.UserPreferences{
 		Location: digest.LocationPreferences{Region: digest.ConfidentString{Value: "Almaty, Kazakhstan", Confidence: 1}},
@@ -401,12 +439,12 @@ func TestEligibilityFilter(t *testing.T) {
 			wantEligible: true,
 		},
 		{
-			name: "timezone-only gap excludes when dealbreaker is on",
+			name: "timezone-only gap stays eligible even if an old location dealbreaker is set",
 			prefs: digest.UserPreferences{
 				Location: digest.LocationPreferences{Dealbreaker: true},
 			},
 			sig:          PreferenceSignals{TimezoneConflict: true, TimezoneDetail: "timezone utc-5"},
-			wantEligible: false,
+			wantEligible: true,
 		},
 		{
 			name: "dealbreaker true, salary below absolute → ineligible",

@@ -96,13 +96,19 @@ func importVacancy(ctx context.Context, tx pgx.Tx, v providers.RawVacancy) (id u
 		return id, err == nil, false, err
 	}
 
+	plainChanged := !reflect.DeepEqual(existing.Description, v.Description)
+	rawSame, rawOK := providers.RawPostingSame(existing.Raw, v.Raw)
+	sourceChanged := plainChanged
+	if rawOK {
+		sourceChanged = !rawSame
+	}
 	contextChanged := !reflect.DeepEqual(existing.Title, v.Title) ||
-		!reflect.DeepEqual(existing.Company, v.Company) || !reflect.DeepEqual(existing.Description, v.Description) ||
+		!reflect.DeepEqual(existing.Company, v.Company) || sourceChanged ||
 		!reflect.DeepEqual(existing.Location, v.Location) || !reflect.DeepEqual(existing.Workplace, v.Workplace) ||
 		!reflect.DeepEqual(existing.EmploymentType, v.EmploymentType)
 	dateChanged := (existing.PostedAt == nil) != (v.PostedAt == nil) ||
 		existing.PostedAt != nil && v.PostedAt != nil && !existing.PostedAt.Equal(*v.PostedAt)
-	updated = contextChanged || dateChanged || !reflect.DeepEqual(existing.URL, v.URL) ||
+	updated = contextChanged || plainChanged || dateChanged || !reflect.DeepEqual(existing.URL, v.URL) ||
 		!reflect.DeepEqual(existing.CanonicalURL, v.CanonicalURL) || !reflect.DeepEqual(existing.Fingerprint, &v.Fingerprint)
 	_, err = tx.Exec(ctx, `
 		UPDATE vacancies SET url = $2, canonical_url = $3, company = $4, company_key = $5, title = $6,

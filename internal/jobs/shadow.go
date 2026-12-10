@@ -15,7 +15,6 @@ import (
 	"cv-extractor/internal/db"
 	"cv-extractor/internal/digest"
 	"cv-extractor/internal/openai"
-	"cv-extractor/internal/providers"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -96,11 +95,7 @@ func (w *ShadowWorker) evaluate(ctx context.Context, pair db.ShadowPair) error {
 		return ErrAIUnavailable
 	}
 	model := w.AI.client.Model()
-	raw := providers.RawVacancy{
-		Title: vacancy.Title, Company: vacancy.Company, Location: vacancy.Location,
-		Workplace: vacancy.Workplace, EmploymentType: vacancy.EmploymentType, Description: vacancy.Description,
-	}
-	vacancyText := digest.VacancyText(raw)
+	vacancyText := extractionText(vacancy)
 	var jobContext digest.JobContext
 	if len(vacancy.JobContext) > 0 {
 		if err := json.Unmarshal(vacancy.JobContext, &jobContext); err != nil {

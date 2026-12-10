@@ -96,7 +96,11 @@ func (a *App) sendCVMenu(c tele.Context, u *models.User, id uuid.UUID) error {
 	if cv.IsActive {
 		activeLabel = "Deactivate"
 	}
-	m.Inline(
+	var rows []tele.Row
+	if cv.Status == models.CVStatusFailed {
+		rows = append(rows, m.Row(m.Data("Retry digest", "cv_retry", sid)))
+	}
+	rows = append(rows,
 		m.Row(m.Data("View context", "cv_ctx", sid)),
 		m.Row(m.Data("Edit context", "cv_efields", sid)),
 		m.Row(m.Data("Edit title", "cv_title", sid)),
@@ -105,13 +109,54 @@ func (a *App) sendCVMenu(c tele.Context, u *models.User, id uuid.UUID) error {
 		m.Row(m.Data("Delete", "cv_del", sid)),
 		m.Row(m.Data("« Back", "cv_list")),
 	)
+	m.Inline(rows...)
 	status := statusLabel(cv.Status)
 	active := "inactive"
 	if cv.IsActive {
 		active = "active"
 	}
 	text := fmt.Sprintf("<b>%s</b>\nStatus: %s · %s", esc(cv.Title), status, active)
+	if cv.Status == models.CVStatusFailed && cv.ErrorMessage != nil && *cv.ErrorMessage != "" {
+		text += "\n" + esc(*cv.ErrorMessage)
+	}
 	return c.EditOrSend(text, m)
+}
+
+func (a *App) retryDigest(c tele.Context, u *models.User, id uuid.UUID) error {
+	ctx := context.Background()
+	cv, err := a.loadOwnedCV(c, u, id)
+	if cv == nil {
+		return err
+	}
+	if cv.Status != models.CVStatusFailed {
+		return a.sendCVMenu(c, u, id)
+	}
+	if a.Enqueuer == nil {
+		return c.EditOrSend(somethingWrong)
+	}
+	tx, err := a.CVs.BeginTx(ctx)
+	if err != nil {
+		return c.EditOrSend(somethingWrong)
+	}
+	defer tx.Rollback(ctx)
+	reset, err := a.CVs.ResetFailed(ctx, tx, id, u.ID)
+	if err != nil {
+		return c.EditOrSend(somethingWrong)
+	}
+	if !reset {
+		return a.sendCVMenu(c, u, id)
+	}
+	if err := a.Enqueuer.EnqueueDigestCV(ctx, tx, id); err != nil {
+		return c.EditOrSend(somethingWrong)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return c.EditOrSend(somethingWrong)
+	}
+	if msg := c.Message(); msg != nil {
+		_ = a.CVs.SetTelegramMessageID(ctx, id, msg.ID)
+	}
+	respondToast(c, "Queued")
+	return c.EditOrSend(fmt.Sprintf("⏳ Digesting “%s”…", esc(cv.Title)))
 }
 
 func (a *App) toggleCVActive(c tele.Context, u *models.User, id uuid.UUID) error {

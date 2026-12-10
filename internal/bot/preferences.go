@@ -24,7 +24,8 @@ func (a *App) handlePreferencesMenu(c tele.Context) error {
 }
 
 func (a *App) sendPreferencesMenu(c tele.Context, u *models.User) error {
-	text := formatPreferences(u)
+	prefs := loadPreferences(u)
+	text := formatPreferences(prefs)
 	m := &tele.ReplyMarkup{}
 	m.Inline(
 		m.Row(m.Data("Spoken languages", "pref_languages")),
@@ -35,42 +36,41 @@ func (a *App) sendPreferencesMenu(c tele.Context, u *models.User) error {
 		m.Row(m.Data("Salary expectations", "pref_salary")),
 		m.Row(m.Data("Personal preferences", "pref_notes")),
 		m.Row(m.Data("Hidden companies", "pref_hidden")),
-		m.Row(
-			m.Data("🔗 Languages dealbreaker: OFF", "pref_toggle|languages"),
-			m.Data("🔗 Industries dealbreaker: ON", "pref_toggle|industries"),
-		),
-		m.Row(
-			m.Data("🔗 Salary dealbreaker: ON", "pref_toggle|salary"),
-			m.Data("🔗 Location dealbreaker: OFF", "pref_toggle|location"),
-		),
+		m.Row(m.Data(hardNoLabel(prefs.Industries.Dealbreaker, "Hide excluded industries", "Score excluded industries"), "pref_toggle|industries")),
+		m.Row(m.Data(hardNoLabel(prefs.Salary.Dealbreaker, "Hide jobs below salary floor", "Score jobs below salary floor"), "pref_toggle|salary")),
 		m.Row(m.Data("« Back", "prof_menu")),
 	)
 	return c.EditOrSend(text, m)
 }
 
-func formatPreferences(u *models.User) string {
-	var prefs digest.UserPreferences
-	if len(u.Preferences) > 0 {
-		if err := json.Unmarshal(u.Preferences, &prefs); err != nil {
-			slog.Warn("unmarshal preferences", "user_id", u.ID, "err", err)
-		}
-	} else {
-		prefs = digest.DefaultUserPreferences()
+func hardNoLabel(on bool, onText, offText string) string {
+	if on {
+		return onText
 	}
+	return offText
+}
 
+func loadPreferences(u *models.User) digest.UserPreferences {
+	if len(u.Preferences) == 0 {
+		return digest.DefaultUserPreferences()
+	}
+	var prefs digest.UserPreferences
+	if err := json.Unmarshal(u.Preferences, &prefs); err != nil {
+		slog.Warn("unmarshal preferences", "user_id", u.ID, "err", err)
+		return digest.DefaultUserPreferences()
+	}
+	return prefs
+}
+
+func formatPreferences(prefs digest.UserPreferences) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "<b>⚙️ Preferences</b>\n\n")
 
-	// Languages
-	langDealbreakerTag := "🔗 ON"
-	if !prefs.Languages.Dealbreaker {
-		langDealbreakerTag = "OFF"
-	}
 	langList := "—"
 	if len(prefs.Languages.Spoken) > 0 {
 		langList = strings.Join(digest.SkillNames(prefs.Languages.Spoken), ", ")
 	}
-	fmt.Fprintf(&b, "<b>Spoken languages</b> [%s]\n%s\n\n", langDealbreakerTag, esc(langList))
+	fmt.Fprintf(&b, "<b>Spoken languages</b>\n%s\nA job that requires another language is hidden.\n\n", esc(langList))
 
 	// Location
 	region := "—"
@@ -81,16 +81,11 @@ func formatPreferences(u *models.User) string {
 	if strings.TrimSpace(prefs.Location.Timezone.Value) != "" {
 		timezone = esc(prefs.Location.Timezone.Value)
 	}
-	locDealbreakerTag := "🔗 ON"
-	if !prefs.Location.Dealbreaker {
-		locDealbreakerTag = "OFF"
-	}
-	fmt.Fprintf(&b, "<b>Location / Timezone</b> [%s]\nRegion: %s\nTimezone: %s\n\n", locDealbreakerTag, region, timezone)
+	fmt.Fprintf(&b, "<b>Location / Timezone</b>\nRegion: %s\nTimezone: %s\nA closed country list hides the job. A timezone gap only lowers the score.\n\n", region, timezone)
 
-	// Industries
-	indDealbreakerTag := "🔗 ON"
-	if !prefs.Industries.Dealbreaker {
-		indDealbreakerTag = "OFF"
+	industryRule := "lowered in the score"
+	if prefs.Industries.Dealbreaker {
+		industryRule = "hidden"
 	}
 	preferredList := "—"
 	if len(prefs.Industries.Preferred) > 0 {
@@ -100,12 +95,11 @@ func formatPreferences(u *models.User) string {
 	if len(prefs.Industries.Excluded) > 0 {
 		excludedList = strings.Join(prefs.Industries.Excluded, ", ")
 	}
-	fmt.Fprintf(&b, "<b>Industries</b> [%s]\nPreferred: %s\nExcluded: %s\n\n", indDealbreakerTag, esc(preferredList), esc(excludedList))
+	fmt.Fprintf(&b, "<b>Industries</b>\nPreferred: %s\nExcluded: %s\nExcluded industries are %s.\n\n", esc(preferredList), esc(excludedList), industryRule)
 
-	// Salary
-	salDealbreakerTag := "🔗 ON"
-	if !prefs.Salary.Dealbreaker {
-		salDealbreakerTag = "OFF"
+	salaryRule := "lowered in the score"
+	if prefs.Salary.Dealbreaker {
+		salaryRule = "hidden"
 	}
 	salaryStr := "—"
 	if prefs.Salary.Currency != "" {
@@ -120,7 +114,7 @@ func formatPreferences(u *models.User) string {
 			salaryStr = strings.Join(parts, " | ")
 		}
 	}
-	fmt.Fprintf(&b, "<b>Salary expectations</b> [%s]\n%s\n\n", salDealbreakerTag, esc(salaryStr))
+	fmt.Fprintf(&b, "<b>Salary expectations</b>\n%s\nJobs below the floor are %s.\n\n", esc(salaryStr), salaryRule)
 
 	// Personal notes
 	notes := "—"
@@ -242,14 +236,12 @@ func (a *App) togglePreferenceDealbreaker(ctx context.Context, u *models.User, c
 
 	// Toggle the appropriate category
 	switch strings.ToLower(category) {
-	case "languages":
-		prefs.Languages.Dealbreaker = !prefs.Languages.Dealbreaker
 	case "industries":
 		prefs.Industries.Dealbreaker = !prefs.Industries.Dealbreaker
 	case "salary":
 		prefs.Salary.Dealbreaker = !prefs.Salary.Dealbreaker
-	case "location":
-		prefs.Location.Dealbreaker = !prefs.Location.Dealbreaker
+	default:
+		return nil
 	}
 
 	// Save preferences

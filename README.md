@@ -21,7 +21,7 @@ go run . -cv ./example.pdf
 
 The PDF command writes a local profile JSON and uses the same PostgreSQL budget as the worker. Run the migrations before using it.
 
-OpenAI calls use a 30-second timeout and `store: false`. Contact fields are filled locally. The PostgreSQL budget allows up to 30 attempts each day in Asia/Almaty, including up to 20 for the main search. A retry reserves another attempt. A search has a 15-minute deadline and delivers available matches if scoring or source queries are still incomplete. Cards without confirmed delivery remain accessible via `/jobs`.
+OpenAI calls use a 30-second timeout, 90 seconds for CV profile extraction, and `store: false`. Contact fields are filled locally. The PostgreSQL budget allows up to 100 attempts each day in Asia/Almaty, including up to 70 for the main search. A retry reserves another attempt. A search has a 15-minute deadline and delivers available matches if scoring or source queries are still incomplete. Cards without confirmed delivery remain accessible via `/jobs`.
 
 ## Telegram commands
 

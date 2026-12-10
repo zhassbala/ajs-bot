@@ -2,6 +2,7 @@ package match
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 
 	"cv-extractor/internal/digest"
@@ -10,33 +11,32 @@ import (
 
 // Breakdown is the deterministic score decomposition.
 type Breakdown struct {
-	RequiredMatches        []string `json:"required_matches"`
-	RequiredMisses         []string `json:"required_misses"`
-	NiceMatches            []string `json:"nice_matches"`
-	SeniorityMatch         bool     `json:"seniority_match"`
-	DomainMatches          []string `json:"domain_matches"`
-	DomainMisses           []string `json:"domain_misses"`
-	WorkplaceMatch         bool     `json:"workplace_match"`
-	EmploymentTypeMatch    bool     `json:"employment_type_match"`
-	PreferredIndustryHits  []string `json:"preferred_industry_hits,omitempty"`
-	SalaryMeetsTarget      bool     `json:"salary_meets_target"`
-	ExcludedReason         string   `json:"excluded_reason,omitempty"`
-	SoftPenalties          []string `json:"soft_penalties,omitempty"`
+	RequiredMatches       []string `json:"required_matches"`
+	RequiredMisses        []string `json:"required_misses"`
+	NiceMatches           []string `json:"nice_matches"`
+	SeniorityMatch        bool     `json:"seniority_match"`
+	DomainMatches         []string `json:"domain_matches"`
+	DomainMisses          []string `json:"domain_misses"`
+	WorkplaceMatch        bool     `json:"workplace_match"`
+	EmploymentTypeMatch   bool     `json:"employment_type_match"`
+	PreferredIndustryHits []string `json:"preferred_industry_hits,omitempty"`
+	SalaryMeetsTarget     bool     `json:"salary_meets_target"`
+	ExcludedReason        string   `json:"excluded_reason,omitempty"`
+	SoftPenalties         []string `json:"soft_penalties,omitempty"`
 }
 
 const (
-	requiredMatchWeight     = 12
+	requiredCoverageWeight  = 60
 	niceMatchWeight         = 5
-	seniorityWeight         = 10
 	domainMatchWeight       = 8
 	workplaceWeight         = 5
 	employmentWeight        = 3
 	preferredIndustryWeight = 6
 	salaryTargetBonus       = 8
 	excludedIndustryPenalty = 10
-	languageMismatchPenalty = 10
 	salaryAbsolutePenalty   = 8
 	timezoneConflictPenalty = 30
+	supportRolePenalty      = 30
 	maxScore                = 100
 )
 
@@ -54,48 +54,29 @@ func Score(cv digest.CVProfile, prefs digest.UserPreferences, sig PreferenceSign
 		requiredSet[strings.ToLower(strings.TrimSpace(s))] = struct{}{}
 	}
 
-	var reqScore int
 	for s := range requiredSet {
-		if hasSkill(cvSkills, s) {
+		if requirementMet(cvSkills, s) {
 			b.RequiredMatches = append(b.RequiredMatches, s)
-			reqScore += requiredMatchWeight
 		} else {
 			b.RequiredMisses = append(b.RequiredMisses, s)
 		}
 	}
-
-	// Small bonus for user must-have skills that are present in the CV.
-	// These are intentionally kept out of the score breakdown.
-	var mustHaveBonus int
-	for _, s := range cv.Search.MustHave {
-		if hasSkill(cvSkills, strings.ToLower(strings.TrimSpace(s))) {
-			mustHaveBonus += 5
-			if mustHaveBonus > 15 {
-				mustHaveBonus = 15
-			}
-		}
-	}
-	reqScore += mustHaveBonus
+	reqScore := requiredCoverage(len(b.RequiredMatches), len(requiredSet))
 
 	var niceScore int
 	for _, s := range job.NiceStack {
-		if hasSkill(cvSkills, s) {
+		if requirementMet(cvSkills, s) {
 			b.NiceMatches = append(b.NiceMatches, s)
 			niceScore += niceMatchWeight
 		}
 	}
-	for _, s := range cv.Search.NiceToHave {
-		if hasSkill(cvSkills, strings.ToLower(s)) {
-			b.NiceMatches = append(b.NiceMatches, strings.ToLower(s))
-			niceScore += niceMatchWeight
-		}
-	}
 
-	var seniorityScore int
+	// Grade labels are not comparable across companies. A middle profile applying
+	// to a senior role is normal when the required skills match, so the label
+	// is recorded and does not change the score.
 	jobSeniority := strings.ToLower(strings.TrimSpace(job.Seniority))
 	if cvSeniority != "" && jobSeniority != "" && (cvSeniority == jobSeniority || seniorityCompatible(cvSeniority, jobSeniority)) {
 		b.SeniorityMatch = true
-		seniorityScore = seniorityWeight
 	}
 
 	var domainScore int
@@ -146,23 +127,27 @@ func Score(cv digest.CVProfile, prefs digest.UserPreferences, sig PreferenceSign
 		softPenalties += excludedIndustryPenalty
 		b.SoftPenalties = append(b.SoftPenalties, "excluded industry")
 	}
-	if sig.LanguageMismatch != "" && !prefs.Languages.Dealbreaker {
-		softPenalties += languageMismatchPenalty
-		b.SoftPenalties = append(b.SoftPenalties, "language mismatch")
-	}
 	if sig.SalaryBelowAbsolute && !prefs.Salary.Dealbreaker {
 		softPenalties += salaryAbsolutePenalty
 		b.SoftPenalties = append(b.SoftPenalties, "below salary floor")
 	}
-	// Country locks are excluded before scoring. A timezone-only gap still
-	// lands here when location dealbreaker is off, and the penalty is large
-	// enough to pull a stack-perfect match under the usual delivery cutoff.
-	if sig.TimezoneConflict && !prefs.Location.Dealbreaker {
+	// Country locks are excluded before scoring. A timezone gap only lowers the score.
+	if sig.TimezoneConflict {
 		softPenalties += timezoneConflictPenalty
 		b.SoftPenalties = append(b.SoftPenalties, "timezone mismatch")
 	}
+	// A support posting can list one shared tool and take the whole 60-point pool.
+	// For a developer profile that is a different job, so it cannot outrank a stack match.
+	title := ""
+	if vac.Title != nil {
+		title = *vac.Title
+	}
+	if supportRoleForDeveloper(cv.Candidate.PrimaryRole.Value, title, job.Role) {
+		softPenalties += supportRolePenalty
+		b.SoftPenalties = append(b.SoftPenalties, "support role")
+	}
 
-	score := reqScore + niceScore + seniorityScore + domainScore + workplaceScore + empScore + preferredScore - softPenalties
+	score := reqScore + niceScore + domainScore + workplaceScore + empScore + preferredScore - softPenalties
 	if score < 0 {
 		score = 0
 	}
@@ -172,10 +157,72 @@ func Score(cv digest.CVProfile, prefs digest.UserPreferences, sig PreferenceSign
 	return score, b
 }
 
+func supportRoleForDeveloper(cvRole, title, jobRole string) bool {
+	if !developerRole(cvRole) {
+		return false
+	}
+	return supportPosting(title) || supportPosting(jobRole)
+}
+
+func developerRole(role string) bool {
+	role = strings.ToLower(role)
+	for _, marker := range []string{"developer", "engineer", "frontend", "front-end", "backend", "back-end", "fullstack", "full-stack", "full stack", "software"} {
+		if strings.Contains(role, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func supportPosting(text string) bool {
+	text = strings.ToLower(strings.TrimSpace(text))
+	if text == "" {
+		return false
+	}
+	for _, craft := range []string{"software engineer", "software developer", "frontend", "front-end", "backend", "back-end", "fullstack", "full-stack", "full stack", "developer"} {
+		if strings.Contains(text, craft) {
+			return false
+		}
+	}
+	for _, marker := range []string{
+		"product support", "customer support", "technical support", "application support",
+		"it support", "help desk", "helpdesk", "service desk", "customer success",
+		"support specialist", "support analyst", "desktop support", "support engineer",
+	} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func requiredCoverage(matched, total int) int {
+	if total <= 0 || matched <= 0 {
+		return 0
+	}
+	if matched > total {
+		matched = total
+	}
+	return int(math.Round(float64(requiredCoverageWeight) * float64(matched) / float64(total)))
+}
+
+func requirementMet(skills []string, want string) bool {
+	for _, alt := range strings.Split(want, "|") {
+		if hasSkill(skills, strings.TrimSpace(alt)) {
+			return true
+		}
+	}
+	return false
+}
+
 func hasSkill(skills []string, want string) bool {
 	want = strings.ToLower(strings.TrimSpace(want))
-	for _, s := range skills {
-		if matchesKeyword(s, want) {
+	if want == "" {
+		return false
+	}
+	for _, skill := range skills {
+		skill = strings.ToLower(strings.TrimSpace(skill))
+		if skill == want || matchesKeyword(skill, want) {
 			return true
 		}
 	}

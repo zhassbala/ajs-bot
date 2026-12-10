@@ -209,6 +209,7 @@ func (w *SearchWorker) ingest(ctx context.Context, tx pgx.Tx, runID uuid.UUID, s
 		}
 		if rv.Company != nil {
 			if _, skip := hidden[providers.CompanyKey(*rv.Company)]; skip {
+				slog.Info("vacancy skipped before scoring", "run_id", runID, "vacancy_id", id, "reason", "hidden_company")
 				continue
 			}
 		}
@@ -218,7 +219,8 @@ func (w *SearchWorker) ingest(ctx context.Context, tx pgx.Tx, runID uuid.UUID, s
 				minimum = 60
 			}
 			minimum = min(minimum, 100)
-			if !match.RawVacancyFilter(cv.profile, rv) {
+			if reason := match.VacancyPrefilterReason(cv.profile, rv); reason != "" {
+				slog.Info("vacancy skipped before scoring", "run_id", runID, "vacancy_id", id, "cv_id", cv.cvID, "reason", reason)
 				if w.CaptureShadow {
 					if err := w.Runs.TrackPrefiltered(ctx, tx, runID, cv.cvID, id, minimum); err != nil {
 						return db.SearchCall{}, err

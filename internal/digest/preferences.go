@@ -7,14 +7,14 @@ import (
 // LanguagePreferences groups spoken language settings with a dealbreaker toggle.
 type LanguagePreferences struct {
 	Spoken      []SkillItem `json:"spoken"`      // e.g. english, german — LLM-extractable
-	Dealbreaker bool        `json:"dealbreaker"` // default true: can't do a job in a language you don't speak
+	Dealbreaker bool        `json:"dealbreaker"` // ignored: a required language you do not speak always hides the job
 }
 
 // LocationPreferences groups region/timezone settings with a dealbreaker toggle.
 type LocationPreferences struct {
 	Region      ConfidentString `json:"region"`
 	Timezone    ConfidentString `json:"timezone"`
-	Dealbreaker bool            `json:"dealbreaker"` // default false: region/timezone text extraction is unreliable
+	Dealbreaker bool            `json:"dealbreaker"` // ignored: a closed country list always hides, a timezone gap only lowers the score
 }
 
 // IndustryPreferences groups preferred and excluded industries with a dealbreaker toggle.

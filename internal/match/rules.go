@@ -1,6 +1,7 @@
 package match
 
 import (
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -80,18 +81,46 @@ func containsWord(text, word string) bool {
 }
 
 // matchesKeyword reports whether keyword appears as a whole word in text.
-// For multi-word keywords, it falls back to a substring search in lowercased text.
+// A choice such as "react or vue" matches when any alternative does.
+// Other multi-word keywords fall back to a substring search in lowercased text.
 func matchesKeyword(text, keyword string) bool {
 	keyword = strings.ToLower(strings.TrimSpace(keyword))
 	if keyword == "" {
 		return false
 	}
 	text = strings.ToLower(strings.TrimSpace(text))
+	for _, alternative := range keywordChoices(keyword) {
+		if keywordHit(text, alternative) {
+			return true
+		}
+	}
+	return false
+}
+
+func keywordChoices(keyword string) []string {
+	normalized := strings.NewReplacer(" | ", " or ", "|", " or ", " and/or ", " or ").Replace(keyword)
+	if !strings.Contains(normalized, " or ") {
+		return []string{strings.TrimSpace(keyword)}
+	}
+	parts := strings.Split(normalized, " or ")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	if len(out) < 2 {
+		return []string{strings.TrimSpace(keyword)}
+	}
+	return out
+}
+
+func keywordHit(text, keyword string) bool {
 	if strings.Contains(keyword, " ") {
 		return strings.Contains(text, keyword)
 	}
-	tokens := tokenize(text)
-	_, ok := tokens[keyword]
+	_, ok := tokenize(text)[keyword]
 	return ok
 }
 
@@ -214,13 +243,11 @@ func EvaluatePreferences(prefs digest.UserPreferences, vac models.Vacancy, job d
 
 // EligibilityFilter hard-disqualifies a vacancy.
 //
-// Required spoken languages and a closed country/region list are job-side
-// constraints: the company will not consider someone outside them, so they
-// exclude regardless of the dealbreaker toggle.
+// A required spoken language and a closed country list are the job's own constraints.
+// They always exclude. A timezone gap never does: it lowers the score.
 //
-// Dealbreaker still gates the softer cases: an excluded-industry keyword, a
-// salary floor, and a timezone-only gap (no country lock). Dealbreaker off
-// leaves those as score penalties in Score.
+// Dealbreaker is only the user's hard no for two settings whose meaning is direct:
+// an excluded industry, and a salary below the stated floor. Off means a score penalty.
 func EligibilityFilter(prefs digest.UserPreferences, sig PreferenceSignals) (ok bool, reason string) {
 	if prefs.Industries.Dealbreaker && sig.ExcludedIndustryHit != "" {
 		return false, sig.ExcludedIndustryHit
@@ -233,9 +260,6 @@ func EligibilityFilter(prefs digest.UserPreferences, sig PreferenceSignals) (ok 
 	}
 	if sig.RegionConflict {
 		return false, sig.RegionDetail
-	}
-	if prefs.Location.Dealbreaker && sig.TimezoneConflict {
-		return false, sig.TimezoneDetail
 	}
 	return true, ""
 }
@@ -270,8 +294,9 @@ const timezoneSlackHours = 3
 func regionLockConflict(prefs digest.UserPreferences, vac models.Vacancy, job digest.JobContext) (bool, string) {
 	regions := closedRegions(job.EligibleRegions)
 	// A remote listing's own location is where the company posted it, not a
-	// residency rule. Keep a lock only when the model names somewhere else.
-	if remoteListing(vac) && regionsEchoLocation(regions, vac.Location) {
+	// residency rule. Keep a lock only when the model names somewhere else,
+	// or when the posting itself says the applicant must be a resident.
+	if remoteListing(vac) && regionsEchoLocation(regions, vac.Location) && !explicitResidency(vac) {
 		regions = nil
 	}
 	if len(regions) == 0 && vac.Location != nil && !remoteListing(vac) {
@@ -339,6 +364,15 @@ func timezoneOnlyConflict(prefs digest.UserPreferences, job digest.JobContext) (
 
 func remoteListing(vac models.Vacancy) bool {
 	return vac.Workplace != nil && strings.EqualFold(strings.TrimSpace(*vac.Workplace), "remote")
+}
+
+var residencyStatement = regexp.MustCompile(`(?i)\bresidents?\b`)
+
+func explicitResidency(vac models.Vacancy) bool {
+	if vac.Description == nil {
+		return false
+	}
+	return residencyStatement.MatchString(*vac.Description)
 }
 
 // regionsEchoLocation reports that every named region is just the listing location.
@@ -484,6 +518,12 @@ func tokenize(text string) map[string]struct{} {
 
 // RawVacancyFilter applies RuleFilter using a RawVacancy before DB insertion.
 func RawVacancyFilter(cv digest.CVProfile, rv providers.RawVacancy) bool {
+	return VacancyPrefilterReason(cv, rv) == ""
+}
+
+// VacancyPrefilterReason reports why a listing is dropped before a paid extraction.
+// An empty reason means the listing proceeds. The reason is a stable code, not CV text.
+func VacancyPrefilterReason(cv digest.CVProfile, rv providers.RawVacancy) string {
 	var textParts []string
 	if rv.Title != nil {
 		textParts = append(textParts, *rv.Title)
@@ -507,16 +547,16 @@ func RawVacancyFilter(cv digest.CVProfile, rv providers.RawVacancy) bool {
 
 	for _, kw := range cv.Search.ExcludeKeywords {
 		if containsWord(text, strings.ToLower(kw)) {
-			return false
+			return "exclude_keyword"
 		}
 	}
 	if len(cv.Search.MustHave) == 0 {
-		return true
+		return ""
 	}
 	for _, kw := range cv.Search.MustHave {
 		if containsWord(text, strings.ToLower(kw)) {
-			return true
+			return ""
 		}
 	}
-	return false
+	return "missing_must_have"
 }

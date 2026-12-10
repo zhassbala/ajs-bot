@@ -16,8 +16,8 @@ const (
 	LLMOperationDraft  = "draft"
 	LLMOperationShadow = "shadow"
 
-	LLMDailyLimit  = 30
-	LLMSearchLimit = 20
+	LLMDailyLimit  = 100
+	LLMSearchLimit = 70
 )
 
 var ErrLLMBudgetExhausted = errors.New("daily OpenAI budget exhausted")
