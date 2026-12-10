@@ -103,6 +103,13 @@ func main() {
 			&river.PeriodicJobOpts{},
 		))
 	}
+	client.PeriodicJobs().Add(river.NewPeriodicJob(
+		river.PeriodicInterval(24*time.Hour),
+		func() (river.JobArgs, *river.InsertOpts) {
+			return jobs.PruneSearchRunsArgs{}, nil
+		},
+		&river.PeriodicJobOpts{RunOnStart: true},
+	))
 
 	if err := client.Start(ctx); err != nil {
 		slog.Error("river start", "err", err)

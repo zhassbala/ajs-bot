@@ -114,6 +114,7 @@ func RegisterSearchWorkers(workers *river.Workers, deps WorkerDeps) *SearchWorke
 	})
 	river.AddWorker(workers, &ShadowWorker{Repo: db.NewShadowRepo(deps.Pool), CVs: deps.CVs,
 		Vacancies: deps.Vacancies, AI: deps.AI, Enabled: deps.ShadowEnabled})
+	river.AddWorker(workers, &PruneSearchRunsWorker{Runs: db.NewSearchRunsRepo(deps.Pool)})
 	return &SearchWorkerSet{Search: searchWorker, Periodic: periodicWorker, Deliver: deliveryWorker}
 }
 
@@ -128,6 +129,7 @@ func NewInsertOnlyClient(pool *pgxpool.Pool) (*river.Client[pgx.Tx], error) {
 	river.AddWorker(workers, &DeliverWorker{})
 	river.AddWorker(workers, &PrepareAnswersWorker{})
 	river.AddWorker(workers, &ShadowWorker{})
+	river.AddWorker(workers, &PruneSearchRunsWorker{})
 
 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
 		Queues: map[string]river.QueueConfig{

@@ -213,3 +213,64 @@ func (r *SearchRunsRepo) FinishScoring(ctx context.Context, runID, vacancyID uui
 		WHERE run_id = $1 AND vacancy_id = $2 AND finished_at IS NULL`, runID, vacancyID)
 	return err
 }
+
+const pruneFinishedSearchRunBatch = 500
+
+// PruneFinished drops journal rows the bot no longer reads for runs finished
+// before the cutoff. The run row stays, and confirmed or ambiguous deliveries
+// stay so a later search does not send the same role again.
+func (r *SearchRunsRepo) PruneFinished(ctx context.Context, finishedBefore time.Time) (int, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+
+	rows, err := tx.Query(ctx, `
+		SELECT id FROM search_runs
+		WHERE finished_at IS NOT NULL AND finished_at < $1
+		  AND (
+			EXISTS (SELECT 1 FROM search_run_vacancies v WHERE v.run_id = search_runs.id)
+			OR EXISTS (SELECT 1 FROM search_run_calls c WHERE c.run_id = search_runs.id)
+			OR EXISTS (SELECT 1 FROM search_run_scoring s WHERE s.run_id = search_runs.id)
+			OR EXISTS (SELECT 1 FROM search_run_prefiltered p WHERE p.run_id = search_runs.id)
+			OR EXISTS (SELECT 1 FROM search_run_matches m WHERE m.run_id = search_runs.id)
+			OR EXISTS (SELECT 1 FROM search_run_delivery_attempts a WHERE a.run_id = search_runs.id)
+			OR EXISTS (
+				SELECT 1 FROM search_run_deliveries d
+				WHERE d.run_id = search_runs.id AND d.status NOT IN ('confirmed', 'ambiguous')
+			)
+		  )
+		ORDER BY finished_at
+		LIMIT $2
+		FOR UPDATE`, finishedBefore, pruneFinishedSearchRunBatch)
+	if err != nil {
+		return 0, fmt.Errorf("select finished search runs: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return 0, fmt.Errorf("select finished search runs: %w", err)
+	}
+	if len(ids) == 0 {
+		return 0, tx.Commit(ctx)
+	}
+
+	statements := []string{
+		`DELETE FROM search_run_delivery_attempts WHERE run_id = ANY($1)`,
+		`DELETE FROM search_run_deliveries WHERE run_id = ANY($1) AND status NOT IN ('confirmed', 'ambiguous')`,
+		`DELETE FROM search_run_vacancies WHERE run_id = ANY($1)`,
+		`DELETE FROM search_run_calls WHERE run_id = ANY($1)`,
+		`DELETE FROM search_run_scoring WHERE run_id = ANY($1)`,
+		`DELETE FROM search_run_prefiltered WHERE run_id = ANY($1)`,
+		`DELETE FROM search_run_matches WHERE run_id = ANY($1)`,
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(ctx, statement, ids); err != nil {
+			return 0, fmt.Errorf("prune finished search runs: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("prune finished search runs: %w", err)
+	}
+	return len(ids), nil
+}
