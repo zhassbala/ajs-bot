@@ -171,16 +171,28 @@ func (w *DigestWorker) notify(ctx context.Context, cv *models.CV, ok bool, role,
 	m.Inline(rows...)
 
 	to := &tele.User{ID: user.TelegramID}
-	if cv.TelegramMessageID != nil && *cv.TelegramMessageID != 0 {
+	sent, err := w.Bot.Send(to, text, m, tele.ModeHTML)
+	if err != nil {
+		if cv.TelegramMessageID == nil || *cv.TelegramMessageID == 0 {
+			slog.Warn("digest: status send failed", "err", err, "cv_id", cv.ID)
+			return
+		}
 		editable := &tele.Message{
 			ID:   *cv.TelegramMessageID,
 			Chat: &tele.Chat{ID: user.TelegramID},
 		}
-		if _, err := w.Bot.Edit(editable, text, m, tele.ModeHTML); err != nil {
-			slog.Warn("digest: edit status failed, sending new", "err", err, "cv_id", cv.ID)
-			_, _ = w.Bot.Send(to, text, m, tele.ModeHTML)
+		if _, editErr := w.Bot.Edit(editable, text, m, tele.ModeHTML); editErr != nil {
+			slog.Warn("digest: status send and edit failed", "err", err, "edit_err", editErr, "cv_id", cv.ID)
 		}
 		return
 	}
-	_, _ = w.Bot.Send(to, text, m, tele.ModeHTML)
+	if cv.TelegramMessageID != nil && *cv.TelegramMessageID != 0 {
+		_ = w.Bot.Delete(&tele.Message{
+			ID:   *cv.TelegramMessageID,
+			Chat: &tele.Chat{ID: user.TelegramID},
+		})
+	}
+	if sent != nil {
+		_ = w.CVs.SetTelegramMessageID(ctx, cv.ID, sent.ID)
+	}
 }

@@ -225,14 +225,21 @@ func (w *DeliverWorker) Work(ctx context.Context, job *river.Job[DeliverArgs]) e
 }
 
 func (w *DeliverWorker) updateProgress(args DeliverArgs, text string) {
-	if w.Bot == nil || args.ProgressChatID == 0 || args.ProgressMessageID == 0 {
+	if w.Bot == nil || args.ProgressChatID == 0 {
 		return
 	}
-	msg := &tele.Message{
-		ID:   args.ProgressMessageID,
-		Chat: &tele.Chat{ID: args.ProgressChatID},
+	chat := &tele.Chat{ID: args.ProgressChatID}
+	// A new message is what Telegram notifies. Editing "Search queued…" does not.
+	if _, err := w.Bot.Send(chat, text); err != nil {
+		if args.ProgressMessageID == 0 {
+			return
+		}
+		_, _ = w.Bot.Edit(&tele.Message{ID: args.ProgressMessageID, Chat: chat}, text)
+		return
 	}
-	_, _ = w.Bot.Edit(msg, text)
+	if args.ProgressMessageID != 0 {
+		_ = w.Bot.Delete(&tele.Message{ID: args.ProgressMessageID, Chat: chat})
+	}
 }
 
 // formatVacancyCard renders a match card. detailed includes salary and sensitive
